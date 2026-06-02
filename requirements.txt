@@ -1,0 +1,16 @@
+# Acquisition + streaming
+pyserial==3.5
+pylsl==1.18.2
+
+python-dotenv==1.2.2
+
+# Numerics, signal processing + realtime plotting
+numpy==2.4.6
+scipy==1.17.1
+pyqtgraph==0.14.0
+PyQt6==6.11.0
+
+# NeuroRVQ motor-imagery model (modules/neuroRVQ.py)
+torch
+scikit-learn
+einops
