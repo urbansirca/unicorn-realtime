@@ -27,9 +27,7 @@ STRIDE_SAMPLES = int(1.0 * FS)         # infer every 1.0 s (250 new samples)
 n_ch = info.channel_count()
 buffer = np.zeros((BUFFER_SEC * FS, n_ch))
 
-neuroRVQ = load_model()
-
-CLASES = ["left", "right"]
+neuroRVQ = load_model()  # or load_model("high_gamma")
 
 samples_seen = 0
 since_last = 0
@@ -59,4 +57,4 @@ while True:
     # print(f"window ready: {x.shape} @ {FS_MODEL} Hz  (mean {x.mean():+.2f}, std {x.std():.2f})")
 
     prediction, probs = predict(neuroRVQ, x)
-    print(f"MI: {CLASES[prediction]:5s} probs {probs}")
+    print(f"MI: {neuroRVQ.classes[prediction]:10s} probs {probs}")

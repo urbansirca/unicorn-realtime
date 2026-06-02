@@ -2,3 +2,4 @@
 **__pycache__
 .claude/
 .vscode/
+frontend/node_modules/

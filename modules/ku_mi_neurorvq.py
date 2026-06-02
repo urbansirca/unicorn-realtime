@@ -76,17 +76,56 @@ def create_embedding_ix(n_time, max_n_patches, ch_names_sample, ch_names_global)
 
     return temp_embed_ix, spat_embed_ix
 
-CHANNELS = ["FZ", "C3", "CZ", "C4", "PZ", "PO9", "OZ", "PO10"]
-N_TIMES = 4
-N_OUTPUTS = 2
-WEIGHTS = "weights/ku_mi_neurorvq.pt"
-
 # 'cpu' is the safest default on Mac — MPS support for some custom ops in
 # NeuroRVQ is hit-or-miss. Switch to 'mps' to try the GPU.
 DEVICE = "cpu"
 
+# Channels reflect what each checkpoint was finetuned on — the names drive the
+# spatial-embedding lookup, so they must match training. The Unicorn hardware
+# emits Fz/C3/Cz/C4/Pz/PO7/Oz/PO8 in slot order (see preprocess.ELECTRODES);
+# the ku_mi entry positionally relabels PO7→PO9 and PO8→PO10 to match how that
+# model was trained (KU MI used PO9/PO10).
+PRESETS = {
+    "ku_mi": {
+        "kind": "neurorvq",
+        "weights": "weights/ku_mi_neurorvq.pt",
+        "classes": ["left", "right"],
+        "channels": ["FZ", "C3", "CZ", "C4", "PZ", "PO9", "OZ", "PO10"],
+        "n_times": 4,
+    },
+    "high_gamma": {
+        "kind": "neurorvq",
+        "weights": "weights/high_gamma_neurorvq.pt",
+        "classes": ["no_action", "left_fist", "right_fist", "both_feet"],
+        "channels": ["FZ", "C3", "CZ", "C4", "PZ", "PO7", "OZ", "PO8"],
+        "n_times": 4,
+    },
+    "riemann": {
+        "kind": "riemann",
+        "weights": "weights/riemann_mi.pkl",
+        "classes": ["none", "left", "right"],
+    },
+}
 
-def load_model():
+DEFAULT_PRESET = "ku_mi"
+
+
+def load_model(preset=DEFAULT_PRESET):
+    """Load a model by preset name. Dispatches on cfg['kind']."""
+    if preset not in PRESETS:
+        raise KeyError(f"unknown preset {preset!r}; available: {list(PRESETS)}")
+    cfg = PRESETS[preset]
+    kind = cfg.get("kind", "neurorvq")
+
+    if kind == "riemann":
+        from modules.riemann_mi import RiemannMI
+        m = RiemannMI.load(cfg["weights"])
+        m.preset = preset  # type: ignore[attr-defined]
+        return m
+
+    n_outputs = len(cfg["classes"])
+    n_times = cfg["n_times"]
+
     m = NeuroRVQFM(n_patches=n_patches,
                         patch_size=patch_size,
                         in_chans=in_chans_second_stage, out_chans=out_chans_second_stage,
@@ -106,21 +145,23 @@ def load_model():
 
     # the finetuned checkpoint includes a classification head; build it before loading.
     # binary tasks use a single sigmoid logit (BCE), >2 classes use one logit each (softmax).
-    m.reset_classifier(N_OUTPUTS if N_OUTPUTS > 2 else 1)
+    m.reset_classifier(n_outputs if n_outputs > 2 else 1)
 
-    model_state_dict = torch.load(WEIGHTS, map_location='cpu')
-    missing_keys, unexpected_keys = m.load_state_dict(model_state_dict, strict=False)
+    model_state_dict = torch.load(cfg["weights"], map_location='cpu')
+    m.load_state_dict(model_state_dict, strict=False)
     m.to(DEVICE).eval()
 
     # channel names must be lowercase bytes to match ch_names_global
-    ch_names_sample = np.array([c.lower().encode() for c in CHANNELS])
+    ch_names_sample = np.array([c.lower().encode() for c in cfg["channels"]])
     m.chmask = np.isin(ch_names_sample, ch_names_global)
-    m.n_time = N_TIMES
+    m.n_time = n_times
     m.exit_block = None
+    m.classes = cfg["classes"]
+    m.preset = preset
 
     # cache embedding indices once
     m._temp_ix, m._spat_ix = create_embedding_ix(
-        N_TIMES, n_patches, ch_names_sample[m.chmask], ch_names_global
+        n_times, n_patches, ch_names_sample[m.chmask], ch_names_global
     )
     m._temp_ix = m._temp_ix.to(DEVICE)
     m._spat_ix = m._spat_ix.to(DEVICE)
@@ -149,11 +190,14 @@ def predict(model, x):
 
 
 if __name__ == "__main__":
-    model = load_model()
-    dummy = np.random.randn(len(CHANNELS), N_TIMES * patch_size).astype(np.float32)
-    
+    import sys
+    preset = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_PRESET
+    model = load_model(preset)
+    cfg = PRESETS[preset]
+    dummy = np.random.randn(len(cfg["channels"]), cfg["n_times"] * patch_size).astype(np.float32)
+
     t0 = time()
     pred, prob = predict(model, dummy)
     t1 = time()
-    print(f"pred={pred}  probs={prob}")
+    print(f"preset={preset}  pred={model.classes[pred]}  probs={dict(zip(model.classes, prob.round(3)))}")
     print(f"Inference time: {t1 - t0:.4f} seconds")
