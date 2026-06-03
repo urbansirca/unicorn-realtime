@@ -2,6 +2,7 @@ from time import time
 import numpy as np
 import torch
 from torch import nn
+from scipy.signal import butter, sosfiltfilt, resample_poly
 
 
 patch_size = 200
@@ -12,6 +13,28 @@ from modules.neurorvq import NeuroRVQFM
 
 
 from functools import partial
+
+
+# --- NeuroRVQ-specific preprocessing ---------------------------------------
+# NeuroRVQ was trained at 200 Hz with a 0.5-45 Hz bandpass + CAR. Anything we
+# feed it must match that distribution. The clean_pipeline upstream already
+# handles HP/line-noise/IMU/ASR; this stage only enforces the model's expected
+# band/rate/reference. Bandpass keeps a 4th-order Butterworth shape identical
+# to training; LP at 45 also serves as anti-alias for the 250 -> 200 decimation
+# (well below the 100 Hz Nyquist of the target rate).
+_FS_IN = 250
+_FS_MODEL = 200
+_BAND = (0.5, 45.0)
+_RVQ_BANDPASS = butter(4, _BAND, btype="band", fs=_FS_IN, output="sos")
+
+
+def preprocess_neurorvq(eeg_clean):
+    """eeg_clean: (n_eeg, n_samples) @ 250 Hz, already cleaned upstream.
+    Returns: (n_eeg, n_samples * 4/5) @ 200 Hz, model-ready (float32, contiguous)."""
+    x = sosfiltfilt(_RVQ_BANDPASS, np.asarray(eeg_clean, dtype=np.float64), axis=-1)
+    x = resample_poly(x, up=4, down=5, axis=-1)         # 250 -> 200 Hz
+    x = x - np.mean(x, axis=0, keepdims=True)           # CAR (after artifact cleaning)
+    return np.ascontiguousarray(x, dtype=np.float32)
 
 
 # NeuroRVQ config (copied from flags_NeuroRVQ.yml and utils/functional.py)
@@ -100,9 +123,16 @@ PRESETS = {
         "channels": ["FZ", "C3", "CZ", "C4", "PZ", "PO7", "OZ", "PO8"],
         "n_times": 4,
     },
-    "riemann": {
+    "riemann_clean": {
         "kind": "riemann",
-        "weights": "weights/riemann_mi.pkl",
+        "input": "clean",   # uses HP + IMU regression + (fitted) subspace cleaner
+        "weights": "weights/riemann_mi_clean.pkl",
+        "classes": ["none", "left", "right"],
+    },
+    "riemann_raw": {
+        "kind": "riemann",
+        "input": "raw",     # uses HP-only (no IMU regression, no subspace cleaner)
+        "weights": "weights/riemann_mi_raw.pkl",
         "classes": ["none", "left", "right"],
     },
 }

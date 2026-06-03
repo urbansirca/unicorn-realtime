@@ -183,7 +183,9 @@ export function EEGPlot({ frame }: { frame: Frame | null }) {
         // channel label (left)
         ctx.fillStyle = "#8a90a0";
         ctx.textAlign = "left";
-        ctx.fillText(electrodes[ch] ?? `ch${ch}`, 6, ch * rowH + 12);
+        const name = electrodes[ch];
+        const label = name ? `${name} ${ch + 1}` : `ch${ch + 1}`;
+        ctx.fillText(label, 6, ch * rowH + 12);
 
         // std badge (right)
         const stdColor = badgeStd > 100 ? "#ff7b7b" : badgeStd > 50 ? "#ffcc66" : "#6bd394";

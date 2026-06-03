@@ -21,3 +21,6 @@ einops
 
 # Riemannian motor-imagery classifier (modules/riemann_mi.py)
 pyriemann
+
+# Real-time artifact cleaning (modules/clean_pipeline.py): ZapLine + ASR
+meegkit

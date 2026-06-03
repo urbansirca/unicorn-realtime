@@ -15,7 +15,8 @@ import numpy as np
 from pyriemann.classification import MDM
 from pyriemann.estimation import Covariances
 from scipy.signal import butter, sosfiltfilt
-from sklearn.model_selection import cross_val_score
+from sklearn.metrics import confusion_matrix
+from sklearn.model_selection import cross_val_predict
 
 
 class RiemannMI:
@@ -32,9 +33,11 @@ class RiemannMI:
     def _bandpass(self, X: np.ndarray) -> np.ndarray:
         return sosfiltfilt(self._sos, X, axis=-1)
 
-    def fit(self, X: np.ndarray, y: np.ndarray, classes: Sequence[str], fs: float) -> float:
+    def fit(self, X: np.ndarray, y: np.ndarray, classes: Sequence[str], fs: float) -> dict:
         """X: (n_trials, n_ch, n_samples); y: int labels indexing `classes`.
-        Returns 5-fold CV accuracy."""
+        Returns {'cv_accuracy', 'per_class_accuracy', 'confusion'} — the latter
+        a list-of-lists (row=true, col=pred) so it's JSON-serializable for the UI.
+        """
         self.fs = float(fs)
         self.classes = list(classes)
         self._sos = butter(self.BUTTER_ORDER, self.BAND, btype="band", fs=fs, output="sos")
@@ -46,13 +49,25 @@ class RiemannMI:
         self.mdm = MDM()
         self.mdm.fit(covs, y)
 
-        # Cheap sanity number for the UI. n_splits=5 if every class has ≥5 trials.
         n_splits = min(5, int(np.min(np.bincount(y))))
+        labels_ix = list(range(len(self.classes)))
         if n_splits >= 2:
-            score = float(cross_val_score(MDM(), covs, y, cv=n_splits, n_jobs=1).mean())
+            y_pred = cross_val_predict(MDM(), covs, y, cv=n_splits, n_jobs=1)
+            acc = float((y_pred == y).mean())
+            cm = confusion_matrix(y, y_pred, labels=labels_ix)
+            row_sum = cm.sum(axis=1).clip(min=1)
+            per_class = (cm.diagonal() / row_sum).astype(float).tolist()
+            confusion = cm.astype(int).tolist()
         else:
-            score = float("nan")
-        return score
+            acc = float("nan")
+            per_class = [float("nan")] * len(self.classes)
+            confusion = [[0] * len(self.classes) for _ in self.classes]
+
+        return {
+            "cv_accuracy": acc,
+            "per_class_accuracy": per_class,
+            "confusion": confusion,
+        }
 
     def predict(self, x_window: np.ndarray) -> tuple[int, np.ndarray]:
         """x_window: (n_ch, n_samples) cleaned EEG at self.fs.

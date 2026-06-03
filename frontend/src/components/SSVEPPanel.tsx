@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Frame } from "../types";
 
-const DEFAULT_FREQS = [7.5, 8.57, 12.0, 15.0];
+const DEFAULT_FREQS = [7.5, 8.57, 12.0, 20.0];
 const CORNERS = ["tl", "tr", "bl", "br"] as const;
 const WINDOW_OPTIONS = [1, 2, 3, 4] as const;
 const API = "http://127.0.0.1:8000";
@@ -13,13 +13,26 @@ async function setSSVEPWindow(window_s: number) {
     body: JSON.stringify({ window_s }),
   });
 }
+async function setSSVEPThreshold(threshold: number) {
+  await fetch(`${API}/ssvep/threshold`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ threshold }),
+  });
+}
 
-/** 4 flickering squares pinned to the corners + a CCA-window length selector. */
+/** 4 flickering squares pinned to the corners + CCA window + r-threshold gate. */
 export function SSVEPPanel({ frame }: { frame: Frame | null }) {
   const freqs = frame?.ssvep?.freqs ?? DEFAULT_FREQS;
   const corrs = frame?.ssvep?.corrs;
-  const predicted = frame?.ssvep?.predicted_freq;
+  const predicted = frame?.ssvep?.predicted_freq;   // null = no selection
+  const maxCorr = frame?.ssvep?.max_corr ?? 0;
   const activeWindow = frame?.ssvep_window_s ?? 4;
+  const threshold = frame?.ssvep_threshold ?? 0.2;
+
+  // Optimistic local threshold so the slider feels responsive (server confirms next frame).
+  const [pending, setPending] = useState<number | null>(null);
+  const displayThreshold = pending ?? threshold;
 
   return (
     <div className="ssvep-panel-wrap">
@@ -36,6 +49,29 @@ export function SSVEPPanel({ frame }: { frame: Frame | null }) {
         ))}
         <span className="ssvep-controls-hint">
           shorter = faster response · longer = more stable correlation
+        </span>
+      </div>
+      <div className="ssvep-controls">
+        <span className="ssvep-controls-label">r threshold</span>
+        <input
+          type="range"
+          min={0}
+          max={0.5}
+          step={0.02}
+          value={displayThreshold}
+          onChange={(e) => {
+            const v = Number(e.target.value);
+            setPending(v);
+            setSSVEPThreshold(v).finally(() => setPending(null));
+          }}
+          className="ssvep-threshold-slider"
+        />
+        <span className="ssvep-threshold-val">{displayThreshold.toFixed(2)}</span>
+        <span className="ssvep-controls-hint">
+          max&nbsp;r&nbsp;= <strong style={{ color: maxCorr >= threshold ? "var(--good)" : "var(--text-dim)" }}>
+            {maxCorr.toFixed(2)}
+          </strong>
+          {predicted == null && <> · no selection</>}
         </span>
       </div>
       <div className="ssvep-grid">
