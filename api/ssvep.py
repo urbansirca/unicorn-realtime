@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from config import PIPELINE
 from app_state import state, state_lock
+from modules.persistence import persist
 
 router = APIRouter(prefix="/ssvep")
 
@@ -24,6 +25,7 @@ def set_ssvep_window(req: SSVEPWindowReq):
     win = max(1.0, min(float(req.window_s), float(PIPELINE.window_sec)))
     with state_lock:
         state.ssvep.window_s = win
+    persist()
     return {"ok": True, "window_s": win}
 
 
@@ -33,4 +35,5 @@ def set_ssvep_threshold(req: SSVEPThresholdReq):
     th = max(0.0, min(float(req.threshold), 1.0))
     with state_lock:
         state.ssvep.threshold = th
+    persist()
     return {"ok": True, "threshold": th}

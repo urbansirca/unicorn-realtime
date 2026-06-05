@@ -30,6 +30,7 @@ from modules.bandpower import bandpowers, cognitive_metrics
 from modules.clean_pipeline import PreprocessPipeline, clean_window, hp_filter
 from modules.mi import PRESETS, load_model, predict, preprocess_neurorvq
 from modules.p300 import P300LDA, extract_epoch, preprocess_epoch
+from modules.persistence import ASR_PATH, persist
 from modules.ssvep import SSVEPClassifier
 
 
@@ -69,10 +70,33 @@ def pipeline_worker() -> None:
     samples_seen = 0
     since_last_infer = 0
 
-    print("[pipeline] loading MI model...")
+    # Restore the ASR cleaning state if a saved one exists. Mutates the
+    # module-level `cleaning_pipeline` in place so other modules that
+    # imported it via `from pipeline import cleaning_pipeline` keep the
+    # same object reference.
+    if os.path.exists(ASR_PATH):
+        try:
+            cleaning_pipeline.restore(ASR_PATH)
+            with state_lock:
+                state.asr_fitted = True
+            print(f"[pipeline] ASR state restored from {ASR_PATH}")
+        except Exception as e:
+            print(f"[pipeline] ASR restore failed: {e}")
+
+    print(f"[pipeline] loading MI model (preset={model_holder.preset})...")
     with model_lock:
         if model_holder.model is None:
-            model_holder.model = load_model(model_holder.preset)
+            try:
+                model_holder.model = load_model(model_holder.preset)
+            except Exception as e:
+                # Persisted preset's weights aren't available (deleted, never
+                # fitted, etc.). Fall back to the default and keep running.
+                print(f"[pipeline] could not load preset '{model_holder.preset}': {e}; "
+                      f"falling back to {MI_CAL.default_preset}")
+                model_holder.preset = MI_CAL.default_preset
+                with state_lock:
+                    state.mi.preset = MI_CAL.default_preset
+                model_holder.model = load_model(model_holder.preset)
     with p300_lock:
         if p300_holder.model is None and os.path.exists(P300.weights_path):
             try:
@@ -100,6 +124,7 @@ def pipeline_worker() -> None:
         ts_buffer[-n:] = ts_arr
         samples_seen += n
         since_last_infer += n
+        baseline_just_finished = False
 
         # P300 epoch processing runs on every chunk (not gated on infer
         # stride) so the queue drains promptly.
@@ -299,7 +324,8 @@ def pipeline_worker() -> None:
                         try:
                             cleaning_pipeline.fit(big_eeg.astype(np.float64))
                             state.asr_fitted = True
-                            print(f"[pipeline] ASR fitted on {big_eeg.shape[1]} samples")
+                            cleaning_pipeline.save(ASR_PATH)
+                            print(f"[pipeline] ASR fitted on {big_eeg.shape[1]} samples + saved → {ASR_PATH}")
                         except Exception as e:
                             import traceback
                             print(f"[pipeline] ASR fit failed: {e}")
@@ -310,6 +336,13 @@ def pipeline_worker() -> None:
                     cal.samples = []
                     cal.eeg_chunks = []
                     cal.started_at = None
+                    baseline_just_finished = True
+
+        if baseline_just_finished:
+            # `persist()` takes `state_lock` itself — call it after the
+            # block above exits so we don't recurse the lock.
+            persist()
+            baseline_just_finished = False
 
 
 def _p300_tick(buffer: np.ndarray, ts_buffer: np.ndarray) -> None:
@@ -464,6 +497,7 @@ def _run_p300_fit(X: np.ndarray, y: np.ndarray) -> None:
             cal.error = None
             cal.internal.epochs = []
             cal.internal.labels = []
+        persist()
         print(f"[p300-cal] CV acc={res['cv_accuracy']:.3f} "
               f"recall@target={res['target_recall']:.3f} "
               f"(n_target={res['n_target']}, n_nontarget={res['n_nontarget']}) "
@@ -522,3 +556,5 @@ def _run_riemann_fit(
         cal.internal.trials_X_clean = []
         cal.internal.trials_X_raw = []
         cal.internal.trials_y = []
+    if results:
+        persist()

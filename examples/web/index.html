@@ -1,0 +1,203 @@
+<!doctype html>
+<!--
+  Single-file browser BCI demo.
+
+  Open this file directly in a browser (or serve via any static host).
+  It connects to the running dashboard backend over WebSocket and shows
+  the three event streams (MI, SSVEP, P300) plus live cognitive + alpha
+  bandpower readings. Use it as a template for HTML/JS hackathon apps.
+
+  No build step. No dependencies. Just edit and reload.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BCI demo (web)</title>
+<style>
+  :root {
+    --bg: #14161e;
+    --panel: #1a1d28;
+    --text: #d8dae5;
+    --dim: #8a90a0;
+    --good: #6bd394;
+    --warn: #ffcc66;
+    --accent: #6fa8ff;
+    --border: #2a2e3c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    background: var(--bg);
+    color: var(--text);
+    margin: 0;
+    padding: 2rem;
+    line-height: 1.5;
+  }
+  h1 { margin: 0 0 1rem 0; font-size: 1.4rem; font-weight: 600; }
+  .row { display: flex; gap: 2rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 1rem 1.25rem;
+    min-width: 200px;
+  }
+  .label { color: var(--dim); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
+  .value { font-size: 1.6rem; font-weight: 600; margin-top: 0.25rem; }
+  .value.good { color: var(--good); }
+  .value.dim { color: var(--dim); }
+  pre {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    padding: 1rem;
+    border-radius: 8px;
+    max-width: 700px;
+    overflow: auto;
+    font-size: 0.85rem;
+  }
+  .status { font-size: 0.85rem; color: var(--dim); }
+  .status.ok { color: var(--good); }
+  .status.bad { color: var(--warn); }
+  #log {
+    margin-top: 1rem;
+    font-size: 0.85rem;
+    max-height: 12rem;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.6rem;
+    background: var(--panel);
+  }
+  .log-line { color: var(--dim); }
+  .log-line .ts { color: #555; margin-right: 0.5rem; }
+  .log-line .ev { color: var(--accent); }
+</style>
+</head>
+<body>
+
+<h1>BCI demo (web)</h1>
+<div id="status" class="status">connecting…</div>
+
+<div class="row" style="margin-top: 1rem;">
+  <div class="card">
+    <div class="label">Motor imagery</div>
+    <div id="mi" class="value dim">—</div>
+  </div>
+  <div class="card">
+    <div class="label">SSVEP (Hz)</div>
+    <div id="ssvep" class="value dim">—</div>
+  </div>
+  <div class="card">
+    <div class="label">P300 selection</div>
+    <div id="p300" class="value dim">—</div>
+  </div>
+</div>
+
+<div class="row">
+  <div class="card">
+    <div class="label">Engagement</div>
+    <div id="eng" class="value dim">—</div>
+  </div>
+  <div class="card">
+    <div class="label">Posterior alpha</div>
+    <div id="alpha" class="value dim">—</div>
+  </div>
+</div>
+
+<div>
+  <div class="label" style="margin-bottom: 0.5rem;">Event log</div>
+  <div id="log"></div>
+</div>
+
+<script>
+  // -------------------- Connection ----------------------------------------
+  const WS_URL = "ws://127.0.0.1:8000/ws";
+  const statusEl = document.getElementById("status");
+  const log = (eventName, payload) => {
+    const div = document.getElementById("log");
+    const line = document.createElement("div");
+    line.className = "log-line";
+    const ts = new Date().toLocaleTimeString();
+    line.innerHTML = `<span class="ts">${ts}</span><span class="ev">${eventName}</span> ${payload}`;
+    div.prepend(line);
+    while (div.childElementCount > 60) div.removeChild(div.lastChild);
+  };
+
+  let ws = null;
+  let lastMi = null;
+  let lastSsvep = null;
+  let lastP300Phase = null;
+
+  function connect() {
+    ws = new WebSocket(WS_URL);
+    ws.onopen = () => {
+      statusEl.textContent = "connected to " + WS_URL;
+      statusEl.className = "status ok";
+    };
+    ws.onclose = () => {
+      statusEl.textContent = "disconnected — retrying in 2s…";
+      statusEl.className = "status bad";
+      setTimeout(connect, 2000);
+    };
+    ws.onerror = (e) => console.error("ws error", e);
+    ws.onmessage = (ev) => handleFrame(JSON.parse(ev.data));
+  }
+
+  // -------------------- Event derivation ----------------------------------
+  // Convert the dashboard's "full state snapshot at 10 Hz" into edge-
+  // triggered events. Mirrors what bci_client/__init__.py does in Python.
+  function handleFrame(f) {
+    // MI: fire on change, only when not gated.
+    const mi = f.mi;
+    if (mi) {
+      const cls = mi.gated ? null : mi.class;
+      if (cls !== lastMi) {
+        lastMi = cls;
+        const el = document.getElementById("mi");
+        el.textContent = cls ?? "—";
+        el.className = "value " + (cls ? "good" : "dim");
+        if (cls) log("MI", `→ ${cls}`);
+      }
+    }
+
+    // SSVEP: fire when predicted freq changes (above threshold).
+    const sf = f.ssvep?.predicted_freq;
+    if (sf !== lastSsvep) {
+      lastSsvep = sf;
+      const el = document.getElementById("ssvep");
+      el.textContent = sf != null ? sf.toFixed(2) : "—";
+      el.className = "value " + (sf != null ? "good" : "dim");
+      if (sf != null) log("SSVEP", `→ ${sf.toFixed(2)} Hz`);
+    }
+
+    // P300: rising-edge into "done" emits one event.
+    const pr = f.p300_run;
+    if (pr) {
+      if (pr.phase === "done" && lastP300Phase !== "done" && pr.selected_target != null) {
+        const el = document.getElementById("p300");
+        el.textContent = `button ${pr.selected_target + 1}`;
+        el.className = "value good";
+        log("P300", `→ button ${pr.selected_target + 1}`);
+      }
+      lastP300Phase = pr.phase;
+    }
+
+    // Continuous metrics: update every frame.
+    if (f.cognitive) {
+      document.getElementById("eng").textContent = f.cognitive.engagement.toFixed(2);
+      document.getElementById("eng").className = "value";
+    }
+    if (f.bandpower?.alpha) {
+      // posterior alpha = mean of PO7/Oz/PO8 (indices 5,6,7)
+      const a = f.bandpower.alpha;
+      const post = (a[5] + a[6] + a[7]) / 3;
+      document.getElementById("alpha").textContent = post.toFixed(2);
+      document.getElementById("alpha").className = "value";
+    }
+  }
+
+  connect();
+</script>
+
+</body>
+</html>

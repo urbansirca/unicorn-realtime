@@ -11,7 +11,10 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from app_state import state, state_lock
+from modules.persistence import ASR_PATH, persist
 from pipeline import cleaning_pipeline
+
+import os
 
 router = APIRouter(prefix="/calibrate")
 
@@ -34,7 +37,8 @@ def calibrate_start(req: CalibrateReq):
 
 @router.post("/reset")
 def calibrate_reset():
-    """Wipe baseline + un-fit ASR. Frontend uses this to start over."""
+    """Wipe baseline + un-fit ASR (in memory AND on disk). Frontend uses
+    this to start over."""
     with state_lock:
         state.baseline = None
         state.asr_fitted = False
@@ -45,4 +49,11 @@ def calibrate_reset():
         state.baseline_cal.samples = []
         state.baseline_cal.eeg_chunks = []
     cleaning_pipeline.reset()
+    # Drop the saved ASR pickle so a restart doesn't restore the old fit.
+    try:
+        if os.path.exists(ASR_PATH):
+            os.remove(ASR_PATH)
+    except OSError as e:
+        print(f"[calibrate] could not delete {ASR_PATH}: {e}")
+    persist()
     return {"ok": True}

@@ -360,3 +360,49 @@ def _seed_p300_from_disk() -> None:
 
 
 _seed_p300_from_disk()
+
+
+def _restore_persisted_state() -> None:
+    """Apply saved settings + calibration metadata from disk.
+
+    Runs once at module load, after the `_seed_*_from_disk` helpers have
+    set the "is there a weights file" booleans. This pass layers on top
+    the *values* (CV accuracies, baseline dict, user-tweaked sliders).
+
+    The MI preset is restored here too, so that the worker thread loads
+    the correct model variant when it starts.
+    """
+    from modules.persistence import restore
+    data = restore()
+    if not data:
+        return
+    s = data.get("settings", {})
+    if s.get("mi_preset"):
+        model_holder.preset = s["mi_preset"]
+        state.mi.preset = s["mi_preset"]
+    if "mi_smooth" in s:       state.mi.smooth        = bool(s["mi_smooth"])
+    if "mi_ema_alpha" in s:    state.mi.ema_alpha     = float(s["mi_ema_alpha"])
+    if "mi_gate_margin" in s:  state.mi.gate_margin   = float(s["mi_gate_margin"])
+    if "ssvep_window_s" in s:  state.ssvep.window_s   = float(s["ssvep_window_s"])
+    if "ssvep_threshold" in s: state.ssvep.threshold  = float(s["ssvep_threshold"])
+    if s.get("ssvep_freqs"):   state.ssvep.freqs      = [float(f) for f in s["ssvep_freqs"]]
+
+    if data.get("baseline"):   state.baseline         = data["baseline"]
+
+    mc = data.get("mi_cal", {})
+    if "fitted" in mc:       state.mi_cal.fitted      = mc["fitted"]
+    if "fit_results" in mc:  state.mi_cal.fit_results = mc["fit_results"]
+    if "classes" in mc and mc["classes"]:
+        state.mi_cal.classes = list(mc["classes"])
+
+    pc = data.get("p300_cal", {})
+    if "fitted" in pc:        state.p300_cal.fitted        = bool(pc["fitted"])
+    if "cv_accuracy" in pc:   state.p300_cal.cv_accuracy   = pc["cv_accuracy"]
+    if "target_recall" in pc: state.p300_cal.target_recall = pc["target_recall"]
+    if "n_target" in pc:      state.p300_cal.n_target      = int(pc["n_target"])
+    if "n_nontarget" in pc:   state.p300_cal.n_nontarget   = int(pc["n_nontarget"])
+
+    print("[persist] state restored from disk")
+
+
+_restore_persisted_state()

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from config import FS, PIPELINE, MI_CAL
 from app_state import state, state_lock, model_holder, model_lock
 from modules.mi import PRESETS, load_model
+from modules.persistence import persist
 
 router = APIRouter()
 
@@ -36,6 +37,7 @@ class MICalStartReq(BaseModel):
 def set_mi_settings(req: MISettingsReq):
     with state_lock:
         state.mi.smooth = bool(req.smooth)
+    persist()
     return {"ok": True, "settings": {"smooth": state.mi.smooth}}
 
 
@@ -54,6 +56,7 @@ def set_mi_preset(req: PresetReq):
         model_holder.preset = req.preset
     with state_lock:
         state.mi.preset = req.preset
+    persist()
     print(f"[pipeline] switched MI preset → {req.preset}")
     return {"ok": True, "preset": req.preset, "classes": list(new_model.classes)}
 

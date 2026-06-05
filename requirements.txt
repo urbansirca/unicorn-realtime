@@ -24,3 +24,7 @@ pyriemann
 
 # Real-time artifact cleaning (modules/clean_pipeline.py): ZapLine + ASR
 meegkit
+
+# Hackathon participant SDK (bci_client/) — thin WS subscriber.
+# pygame is optional; only needed for examples/mi_cursor.py.
+websocket-client

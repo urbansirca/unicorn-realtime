@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "settings": {
+    "mi_preset": "riemann_clean",
+    "mi_smooth": true,
+    "mi_ema_alpha": 0.35,
+    "mi_gate_margin": 0.15,
+    "ssvep_window_s": 4.0,
+    "ssvep_threshold": 0.14,
+    "ssvep_freqs": [
+      7.5,
+      8.57,
+      12.0,
+      20.0
+    ]
+  },
+  "baseline": null,
+  "asr_fitted": false,
+  "mi_cal": {
+    "fitted": {
+      "clean": true,
+      "raw": true
+    },
+    "fit_results": {
+      "clean": {
+        "cv_accuracy": 0.2222222222222222,
+        "per_class_accuracy": [
+          0.0,
+          0.6666666666666666,
+          0.0
+        ],
+        "confusion": [
+          [
+            0,
+            1,
+            2
+          ],
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            2,
+            1,
+            0
+          ]
+        ]
+      },
+      "raw": {
+        "cv_accuracy": 0.2222222222222222,
+        "per_class_accuracy": [
+          0.0,
+          0.6666666666666666,
+          0.0
+        ],
+        "confusion": [
+          [
+            0,
+            3,
+            0
+          ],
+          [
+            1,
+            2,
+            0
+          ],
+          [
+            1,
+            2,
+            0
+          ]
+        ]
+      }
+    },
+    "classes": [
+      "none",
+      "left",
+      "right"
+    ]
+  },
+  "p300_cal": {
+    "fitted": false,
+    "cv_accuracy": null,
+    "target_recall": null,
+    "n_target": 0,
+    "n_nontarget": 0
+  }
+}

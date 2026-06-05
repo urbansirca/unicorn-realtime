@@ -35,6 +35,8 @@ to a model's expected rate, CAR, etc.) lives in each consumer module — see
 
 import contextlib
 import io
+import os
+import pickle
 
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
@@ -165,6 +167,39 @@ class PreprocessPipeline:
     def reset(self) -> None:
         self._asr = ASR(sfreq=self.fs, cutoff=self.asr_cutoff, method="euclid")
         self.fitted = False
+
+    def save(self, path: str) -> None:
+        """Pickle the fitted ASR + params. No-op if not fitted (so callers
+        can call unconditionally without checking)."""
+        if not self.fitted:
+            return
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            pickle.dump({
+                "fs": self.fs,
+                "asr_cutoff": self.asr_cutoff,
+                "line_freq": self.line_freq,
+                "zapline_nfft": self.zapline_nfft,
+                "asr": self._asr,
+            }, f)
+        os.replace(tmp, path)
+
+    def restore(self, path: str) -> None:
+        """Load ASR state from disk into this instance, replacing any
+        prior fit. Mutates self so callers that hold a `cleaning_pipeline`
+        reference see the change without re-importing.
+
+        Raises ValueError if the saved fs doesn't match — using a wrong-
+        rate ASR would silently destroy the signal."""
+        with open(path, "rb") as f:
+            d = pickle.load(f)
+        if d.get("fs") != self.fs:
+            raise ValueError(
+                f"ASR state fs={d.get('fs')} ≠ pipeline fs={self.fs}"
+            )
+        self._asr = d["asr"]
+        self.fitted = True
 
 
 def clean_window(

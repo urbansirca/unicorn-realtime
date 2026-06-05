@@ -22,6 +22,7 @@ from app_state import (
     state_lock,
 )
 from config import P300
+from modules.persistence import persist
 
 router = APIRouter(prefix="/p300")
 
@@ -160,6 +161,7 @@ def p300_calibrate_reset():
         state.p300_cal.cv_accuracy = None
         state.p300_cal.target_recall = None
         state.p300_cal.phase = "idle"
+    persist()
     return {"ok": True}
 
 
