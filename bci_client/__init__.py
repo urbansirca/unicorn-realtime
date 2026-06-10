@@ -44,6 +44,9 @@ on_ssvep_select(freq)
 
 on_bandpower(bp)          — every frame, bp = {delta:[...], theta:[...], ...}
 on_cognitive(cog)         — every frame, cog = {engagement, theta_beta_frontal, ...}
+                            (raw values; available immediately, no calibration needed)
+on_cognitive_z(cog_z)     — every frame, same keys as on_cognitive but z-scored
+                            (only fires after a baseline calibration is done)
 
 Polling-style access
 --------------------
@@ -52,7 +55,8 @@ also has a property:
 
     bci.mi_class           # str | None
     bci.ssvep_freq         # float | None
-    bci.cognitive          # dict | None
+    bci.cognitive          # dict | None  (raw)
+    bci.cognitive_z        # dict | None  (z-scored; None until baseline cal is done)
     bci.bandpower          # dict | None
     bci.latest_frame       # full raw dict | None
 
@@ -88,6 +92,7 @@ class BCIClient:
         self._cb_ssvep: list[Callable[[float], None]] = []
         self._cb_bandpower: list[Callable[[dict], None]] = []
         self._cb_cognitive: list[Callable[[dict], None]] = []
+        self._cb_cognitive_z: list[Callable[[dict], None]] = []
 
         # Last-state for edge detection
         self._last_mi_class: str | None = None
@@ -98,6 +103,7 @@ class BCIClient:
         self.mi_class: str | None = None
         self.ssvep_freq: float | None = None
         self.cognitive: dict | None = None
+        self.cognitive_z: dict | None = None
         self.bandpower: dict | None = None
 
         self._ws: websocket.WebSocketApp | None = None
@@ -119,6 +125,11 @@ class BCIClient:
 
     def on_cognitive(self, fn: Callable[[dict], None]):
         self._cb_cognitive.append(fn); return fn
+
+    def on_cognitive_z(self, fn: Callable[[dict], None]):
+        """Fires every frame, but only after baseline calibration is set.
+        Each value is a z-score (deviations from the user's personal mean)."""
+        self._cb_cognitive_z.append(fn); return fn
 
     # ---- lifecycle ---------------------------------------------------------
     def start(self) -> None:
@@ -176,6 +187,12 @@ class BCIClient:
             self.cognitive = cog
             for cb in self._cb_cognitive:
                 _safe_call(cb, cog)
+
+        cog_z = frame.get("cognitive_z")
+        if cog_z is not None:
+            self.cognitive_z = cog_z
+            for cb in self._cb_cognitive_z:
+                _safe_call(cb, cog_z)
 
         # MI: edge-trigger on (gated-class) change.
         mi = frame.get("mi")

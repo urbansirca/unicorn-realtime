@@ -150,35 +150,99 @@ bci = BCIClient()   # defaults to ws://127.0.0.1:8000/ws
 
 @bci.on_mi_class
 def handle(label: str, probs: list[float]) -> None:
-    # Fires when the gated MI class CHANGES.
-    # `label` is one of the classifier's classes ('left', 'right', 'none',
-    # depending on the loaded preset). `probs` is the full per-class
-    # probability vector. Will NOT fire while the prediction is gated
-    # (low-confidence) — gated periods produce no event.
+    # Fires when the gated MI class CHANGES. Will NOT fire while the
+    # prediction is gated (low-confidence) — gated periods produce no event.
+    #
+    # Args:
+    #   label : str           # one of the active preset's classes, e.g.
+    #                         # "none" | "left" | "right" for riemann_clean
+    #   probs : list[float]   # per-class probability vector, same order
+    #                         # and length as the preset's classes;
+    #                         # sums to ~1.0. Example: [0.12, 0.81, 0.07]
     ...
 
 @bci.on_ssvep_select
 def handle(freq: float) -> None:
     # Fires when the predicted SSVEP frequency CHANGES (and is above the
-    # CCA threshold). `freq` is the Hz value the user is attending to.
+    # CCA threshold). `freq` is always one of the configured target
+    # frequencies, currently:  7.5 | 8.57 | 10.0 | 12.0  (Hz)
     ...
 
 @bci.on_frame
 def handle(frame: dict) -> None:
     # Fires every WS frame (~10 Hz). `frame` is the raw WS JSON dict.
-    # Use this if you want everything (EEG samples, bandpower, cognitive).
+    # See §4 for the full shape. Abbreviated:
+    # {
+    #   "eeg_new":       list[list[float]],  # new raw samples, 8 ch each
+    #   "eeg_clean_new": list[list[float]],  # same, after cleaning
+    #   "mi": {
+    #     "class":   str,            # current label
+    #     "probs":   list[float],    # per-class probabilities
+    #     "preset":  str,            # e.g. "riemann_clean"
+    #     "classes": list[str],      # class names, ordering of `probs`
+    #     "gated":   bool,           # true => ignore `class`
+    #   } | None,
+    #   "ssvep": {
+    #     "freqs":          list[float],     # target Hz list
+    #     "corrs":          list[float],     # CCA correlation per target
+    #     "predicted_freq": float | None,    # None if below threshold
+    #     "max_corr":       float,
+    #   } | None,
+    #   "bandpower":   {...} | None,   # see on_bandpower
+    #   "cognitive":   {...} | None,   # see on_cognitive
+    #   "cognitive_z": dict | None,    # z-scored cognitive (if baseline set)
+    #   "electrodes":  list[str],      # ["Fz","C3","Cz","C4","Pz","PO7","Oz","PO8"]
+    #   "fs": 250, "n_eeg": 8,
+    #   "status": {"battery": float|None, "samples_seen": int,
+    #              "connected": bool, "stream_name": str|None},
+    #   "calibration": {"active": bool, "remaining_s": float, "duration_s": float},
+    #   "asr_fitted": bool, "mi_cal": {...}, "baseline": {...} | None,
+    #   "mi_preset": str, "mi_settings": {"smooth": bool},
+    #   "ssvep_window_s": float, "ssvep_threshold": float,
+    # }
     ...
 
 @bci.on_bandpower
 def handle(bp: dict) -> None:
-    # Every frame. bp = {"delta": [8 channels], "theta": [...], "alpha": [...],
-    #                    "beta": [...], "gamma": [...]}
+    # Every frame. Each value is a list of 8 floats — one per electrode,
+    # in the channel order given by frame["electrodes"] (Fz, C3, Cz, C4,
+    # Pz, PO7, Oz, PO8). Units: µV² (power).
+    # bp = {
+    #   "delta": [f0, f1, f2, f3, f4, f5, f6, f7],   # 0.5–4 Hz
+    #   "theta": [...],                              # 4–8 Hz
+    #   "alpha": [...],                              # 8–13 Hz
+    #   "beta":  [...],                              # 13–30 Hz
+    #   "gamma": [...],                              # 30–45 Hz
+    # }
     ...
 
 @bci.on_cognitive
 def handle(cog: dict) -> None:
-    # Every frame. cog = {"engagement": float, "theta_beta_frontal": float,
-    #                     "cognitive_load": float, "posterior_alpha": float}
+    # Every frame. Raw (not z-scored) cognitive metrics; all floats.
+    # Available from boot — no calibration required. For z-scores, use
+    # on_cognitive_z below.
+    # cog = {
+    #   "engagement":         float,  # beta / (alpha + theta), Pope index
+    #   "theta_beta_frontal": float,  # frontal theta / beta ratio
+    #   "cognitive_load":     float,  # frontal theta / parietal alpha
+    #   "posterior_alpha":    float,  # mean alpha over Oz/PO7/PO8
+    # }
+    ...
+
+@bci.on_cognitive_z
+def handle(cog_z: dict) -> None:
+    # Every frame, but ONLY after a baseline calibration has been run
+    # from the dashboard's Calibrate tab. Same keys as on_cognitive,
+    # but values are z-scores: deviations from the user's personal
+    # mean in units of their own std. 0 ≈ resting state, +1 ≈ one std
+    # above their baseline, etc. Use this when you want a
+    # user-comparable signal (e.g. "is engagement up vs. their normal?").
+    # cog_z = {
+    #   "engagement":         float,  # z-scored
+    #   "theta_beta_frontal": float,
+    #   "cognitive_load":     float,
+    #   "posterior_alpha":    float,
+    # }
     ...
 ```
 
@@ -196,7 +260,9 @@ bci.stop()    # graceful shutdown.
 bci.latest_frame   # dict | None — the most recent raw WS frame
 bci.mi_class       # str | None  — current MI class (None when gated)
 bci.ssvep_freq     # float | None — current SSVEP freq (None when below threshold)
-bci.cognitive      # dict | None  — latest cognitive metrics
+bci.cognitive      # dict | None  — latest raw cognitive metrics
+bci.cognitive_z    # dict | None  — latest z-scored cognitive metrics
+                   #                (None until baseline calibration is run)
 bci.bandpower      # dict | None  — latest bandpower per channel
 ```
 
@@ -408,7 +474,7 @@ three buckets.
   smart-home remote, anything with N discrete commands.
 - **Constraint**: user must look at flickering targets. The targets must
   render at the dashboard's configured frequencies (default 7.5, 8.57,
-  12.0, 20.0 Hz). The app can render these targets itself (see
+  10.0, 12.0 Hz). The app can render these targets itself (see
   `examples/ssvep_snake.py`).
 - **Edge case**: prolonged staring tires the user. Don't design apps
   requiring continuous focus for >30s.
@@ -470,7 +536,7 @@ is UX polish on top.
 **The contract: render at one or more of these four frequencies.**
 
 ```
-7.5 Hz    8.57 Hz    12.0 Hz    20.0 Hz
+7.5 Hz    8.57 Hz    10.0 Hz    12.0 Hz
 ```
 
 These frequencies are baked into the backend's CCA classifier at
@@ -567,8 +633,8 @@ exact pattern — you can crib from it directly.
 
 <div class="ssvep-target" data-freq="7.5"></div>
 <div class="ssvep-target" data-freq="8.57"></div>
+<div class="ssvep-target" data-freq="10.0"></div>
 <div class="ssvep-target" data-freq="12.0"></div>
-<div class="ssvep-target" data-freq="20.0"></div>
 
 <script>
   const targets = document.querySelectorAll(".ssvep-target");
@@ -642,8 +708,8 @@ import { useEffect, useRef } from "react";
 const ACTIONS: Record<number, () => void> = {
   7.5:  () => console.log("desk lamp toggled"),
   8.57: () => console.log("audio muted"),
-  12.0: () => console.log("music play/pause"),
-  20.0: () => console.log("inbox opened"),
+  10.0: () => console.log("music play/pause"),
+  12.0: () => console.log("inbox opened"),
 };
 
 export function useSSVEPSelection(frame: Frame | null) {
@@ -678,8 +744,8 @@ import { SSVEPTarget } from "./SSVEPTarget";
 const TARGETS = [
   { freq: 7.5,  label: "Lamp",  action: () => console.log("toggle lamp") },
   { freq: 8.57, label: "Mute",  action: () => console.log("mute audio") },
-  { freq: 12.0, label: "Music", action: () => console.log("play/pause") },
-  { freq: 20.0, label: "Inbox", action: () => console.log("open inbox") },
+  { freq: 10.0, label: "Music", action: () => console.log("play/pause") },
+  { freq: 12.0, label: "Inbox", action: () => console.log("open inbox") },
 ];
 
 export function SmartHomeRemote() {
@@ -1130,5 +1196,27 @@ unicorn-realtime/
 7. **Settings are global**: dashboard changes propagate to the app within
    ~1 second. There is one backend state, shared by every WS client.
 8. **For SSVEP**, you MUST render flickering targets at one or more of
-   `7.5, 8.57, 12.0, 20.0 Hz`. Use time-based square-wave flicker
+   `7.5, 8.57, 10.0, 12.0 Hz`. Use time-based square-wave flicker
    (`((time_seconds * freq) % 1) < 0.5`), never frame-counted.
+
+---
+
+## 15. Code is the source of truth
+
+Guidance in this file (boundaries, design heuristics, threading rules,
+gotchas) is authoritative. Specific *facts* — function names, frame
+fields, HTTP routes, class names, frequencies, file paths — can drift
+between edits. Before quoting a concrete value from this file, check
+it against the source. Authoritative sources:
+
+| Claim | Source |
+|---|---|
+| SSVEP frequencies | [config.py](config.py) → `SSVEPConfig.freqs` |
+| MI presets + class labels | [modules/mi.py](modules/mi.py) → `PRESETS` |
+| WS frame shape | [api/stream.py](api/stream.py), [frontend/src/types.ts](frontend/src/types.ts) |
+| SDK callbacks + polling attrs | [bci_client/__init__.py](bci_client/__init__.py) |
+| HTTP routes + payloads | [api/](api/) routers |
+| Cognitive metric formulas | [modules/bandpower.py](modules/bandpower.py) |
+| Electrodes | [config.py](config.py) → `ELECTRODES` |
+
+When code and this file disagree, code wins.
