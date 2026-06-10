@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app_state import stop_event
 from pipeline import pipeline_worker
-from api import calibration, mi, p300, ssvep, stream, system
+from api import calibration, cognitive, mi, ssvep, stream, system
 
 
 @asynccontextmanager
@@ -42,8 +42,8 @@ app.add_middleware(
 
 app.include_router(system.router)
 app.include_router(calibration.router)
+app.include_router(cognitive.router)
 app.include_router(mi.router)
-app.include_router(p300.router)
 app.include_router(ssvep.router)
 app.include_router(stream.router)
 

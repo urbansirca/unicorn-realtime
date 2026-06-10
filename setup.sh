@@ -38,16 +38,6 @@ else
   echo "        Install Node.js to use the dashboard."
 fi
 
-# ---- tkinter sanity check --------------------------------------------------
-# Only used by examples/p300_composer.py — warn but don't fail.
-if ! python -c "import tkinter" 2>/dev/null; then
-  PY_VER=$(python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-  echo "[setup] NOTE: tkinter not present in this Python."
-  echo "        Needed only by examples/p300_composer.py."
-  echo "        macOS (Homebrew):  brew install python-tk@$PY_VER"
-  echo "        Ubuntu/Debian:     sudo apt install python3-tk"
-fi
-
 echo ""
 echo "[setup] done."
 echo "[setup] next: ./start.sh   (or ./start.sh --real for a real headset)"

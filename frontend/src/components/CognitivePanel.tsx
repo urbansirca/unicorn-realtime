@@ -5,6 +5,15 @@ import {
 import type { Frame } from "../types";
 
 const HISTORY = 60;            // ~60 windows (~1 minute at 1 Hz)
+const API = "http://127.0.0.1:8000";
+
+async function setCognitiveInput(input: "clean" | "raw") {
+  await fetch(`${API}/cognitive/input`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ input }),
+  });
+}
 
 // Display metadata for each cognitive metric. `key` matches the JSON key from
 // modules/bandpower.py::cognitive_metrics; `label` is what users see; `desc`
@@ -50,13 +59,14 @@ export function CognitivePanel({ frame }: { frame: Frame | null }) {
   const historyRef = useRef<Record<string, number>[]>([]);
   const lastSeenRef = useRef<Record<string, number> | null>(null);
   const hasBaseline = !!frame?.baseline;
+  const inputSource = frame?.cognitive_input ?? "clean";
 
-  // Reset history whenever the mode flips (raw <-> z-score), so the chart
-  // doesn't mix incompatible scales.
+  // Reset history whenever the mode or input source flips, so the chart
+  // doesn't mix incompatible scales / signal domains.
   useEffect(() => {
     historyRef.current = [];
     lastSeenRef.current = null;
-  }, [hasBaseline]);
+  }, [hasBaseline, inputSource]);
 
   useEffect(() => {
     if (!frame) return;
@@ -69,17 +79,46 @@ export function CognitivePanel({ frame }: { frame: Frame | null }) {
 
   const data = historyRef.current.map((d, i) => ({ ...d, t: i }));
 
+  const controls = (
+    <div className="ssvep-controls" style={{ marginBottom: 4 }}>
+      <span className="ssvep-controls-label">input</span>
+      <button
+        className={`ssvep-window-btn ${inputSource === "clean" ? "active" : ""}`}
+        onClick={() => setCognitiveInput("clean")}
+        title="Compute bandpower / cognitive metrics on the fully-cleaned signal (HP + ZapLine + IMU regression + ASR)"
+      >
+        clean
+      </button>
+      <button
+        className={`ssvep-window-btn ${inputSource === "raw" ? "active" : ""}`}
+        onClick={() => setCognitiveInput("raw")}
+        title="Use HP-only signal (no ZapLine / IMU / ASR) — diagnostic"
+      >
+        raw (HP only)
+      </button>
+      <span className="ssvep-controls-hint">
+        Switching resets the chart since the two domains aren't directly comparable.
+      </span>
+    </div>
+  );
+
   if (data.length === 0) {
     return (
-      <div style={{ color: "#8a90a0", fontSize: 12, padding: 8 }}>
-        waiting for window... {!hasBaseline && "(calibrate from the Calibrate tab to switch to z-scores)"}
+      <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+        {controls}
+        <div style={{ color: "#8a90a0", fontSize: 12, padding: 8 }}>
+          waiting for window... {!hasBaseline && "(calibrate from the Calibrate tab to switch to z-scores)"}
+        </div>
       </div>
     );
   }
 
   return (
-    <ResponsiveContainer width="100%" height="100%">
-      <LineChart data={data} margin={{ top: 8, right: 8, left: -10, bottom: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+      {controls}
+      <div style={{ flex: 1, minHeight: 0 }}>
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={data} margin={{ top: 8, right: 8, left: -10, bottom: 0 }}>
         <XAxis dataKey="t" stroke="#8a90a0" fontSize={11} />
         <YAxis
           stroke="#8a90a0"
@@ -108,8 +147,10 @@ export function CognitivePanel({ frame }: { frame: Frame | null }) {
             isAnimationActive={false}
           />
         ))}
-      </LineChart>
-    </ResponsiveContainer>
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
   );
 }
 

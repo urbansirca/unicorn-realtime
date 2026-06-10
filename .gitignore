@@ -1,5 +1,6 @@
-.env
 **__pycache__
 .claude/
 .vscode/
 frontend/node_modules/
+examples/notion-ocean-master/
+weights/

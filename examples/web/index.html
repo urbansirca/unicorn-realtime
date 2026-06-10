@@ -4,7 +4,7 @@
 
   Open this file directly in a browser (or serve via any static host).
   It connects to the running dashboard backend over WebSocket and shows
-  the three event streams (MI, SSVEP, P300) plus live cognitive + alpha
+  the event streams (MI, SSVEP) plus live cognitive + alpha
   bandpower readings. Use it as a template for HTML/JS hackathon apps.
 
   No build step. No dependencies. Just edit and reload.
@@ -87,10 +87,6 @@
     <div class="label">SSVEP (Hz)</div>
     <div id="ssvep" class="value dim">—</div>
   </div>
-  <div class="card">
-    <div class="label">P300 selection</div>
-    <div id="p300" class="value dim">—</div>
-  </div>
 </div>
 
 <div class="row">
@@ -126,7 +122,6 @@
   let ws = null;
   let lastMi = null;
   let lastSsvep = null;
-  let lastP300Phase = null;
 
   function connect() {
     ws = new WebSocket(WS_URL);
@@ -168,18 +163,6 @@
       el.textContent = sf != null ? sf.toFixed(2) : "—";
       el.className = "value " + (sf != null ? "good" : "dim");
       if (sf != null) log("SSVEP", `→ ${sf.toFixed(2)} Hz`);
-    }
-
-    // P300: rising-edge into "done" emits one event.
-    const pr = f.p300_run;
-    if (pr) {
-      if (pr.phase === "done" && lastP300Phase !== "done" && pr.selected_target != null) {
-        const el = document.getElementById("p300");
-        el.textContent = `button ${pr.selected_target + 1}`;
-        el.className = "value good";
-        log("P300", `→ button ${pr.selected_target + 1}`);
-      }
-      lastP300Phase = pr.phase;
     }
 
     // Continuous metrics: update every frame.

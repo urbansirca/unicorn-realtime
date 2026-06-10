@@ -51,37 +51,6 @@ export interface MICalibration {
   error: string | null;
 }
 
-export type P300CalPhase = "idle" | "cue" | "flashing" | "rest" | "fitting" | "done" | "error";
-export type P300RunPhase = "idle" | "flashing" | "done";
-
-export interface P300Calibration {
-  active: boolean;
-  phase: P300CalPhase;
-  phase_remaining_s: number;
-  trial_idx: number;
-  total_trials: number;
-  current_target: number | null;
-  flashes_received: number;
-  flashes_per_trial: number;
-  n_targets: number;
-  fitted: boolean;
-  cv_accuracy: number | null;
-  target_recall: number | null;
-  n_target: number;
-  n_nontarget: number;
-  error: string | null;
-}
-
-export interface P300Run {
-  active: boolean;
-  phase: P300RunPhase;
-  flashes_received: number;
-  flashes_per_selection: number;
-  n_targets: number;
-  selected_target: number | null;
-  scores: number[];
-}
-
 export interface SSVEP {
   freqs: number[];
   corrs: number[];
@@ -124,8 +93,8 @@ export interface Frame {
   ssvep: SSVEP | null;
   ssvep_window_s: number;
   ssvep_threshold: number;
-  p300_cal: P300Calibration;
-  p300_run: P300Run;
+  ssvep_input: "clean" | "raw";
+  cognitive_input: "clean" | "raw";
   status: Status;
   electrodes: string[];
   fs: number;

@@ -1,21 +1,36 @@
 {
   "version": 1,
   "settings": {
-    "mi_preset": "riemann_clean",
+    "mi_preset": "riemann_raw",
     "mi_smooth": true,
     "mi_ema_alpha": 0.35,
     "mi_gate_margin": 0.15,
-    "ssvep_window_s": 4.0,
-    "ssvep_threshold": 0.14,
+    "ssvep_window_s": 2.0,
+    "ssvep_threshold": 0.28,
+    "ssvep_input": "clean",
     "ssvep_freqs": [
       7.5,
       8.57,
       12.0,
       20.0
-    ]
+    ],
+    "cognitive_input": "clean"
   },
-  "baseline": null,
-  "asr_fitted": false,
+  "baseline": {
+    "mean": {
+      "engagement": 0.21792819596692625,
+      "theta_beta_frontal": 5.370210261865512,
+      "cognitive_load": 1.9967479827891028,
+      "posterior_alpha": 4.078725593083797
+    },
+    "std": {
+      "engagement": 0.05030324721530372,
+      "theta_beta_frontal": 4.992469481049079,
+      "cognitive_load": 1.3619686784454588,
+      "posterior_alpha": 1.2839418386313088
+    }
+  },
+  "asr_fitted": true,
   "mi_cal": {
     "fitted": {
       "clean": true,
@@ -23,52 +38,52 @@
     },
     "fit_results": {
       "clean": {
-        "cv_accuracy": 0.2222222222222222,
+        "cv_accuracy": 0.55,
         "per_class_accuracy": [
-          0.0,
-          0.6666666666666666,
-          0.0
+          0.65,
+          0.55,
+          0.45
         ],
         "confusion": [
           [
-            0,
-            1,
-            2
-          ],
-          [
-            1,
-            2,
+            13,
+            7,
             0
           ],
           [
-            2,
-            1,
-            0
+            5,
+            11,
+            4
+          ],
+          [
+            6,
+            5,
+            9
           ]
         ]
       },
       "raw": {
-        "cv_accuracy": 0.2222222222222222,
+        "cv_accuracy": 0.5833333333333334,
         "per_class_accuracy": [
-          0.0,
-          0.6666666666666666,
-          0.0
+          0.7,
+          0.6,
+          0.45
         ],
         "confusion": [
           [
-            0,
-            3,
+            14,
+            6,
             0
           ],
           [
-            1,
-            2,
-            0
+            4,
+            12,
+            4
           ],
           [
-            1,
-            2,
-            0
+            6,
+            5,
+            9
           ]
         ]
       }
@@ -78,12 +93,5 @@
       "left",
       "right"
     ]
-  },
-  "p300_cal": {
-    "fitted": false,
-    "cv_accuracy": null,
-    "target_recall": null,
-    "n_target": 0,
-    "n_nontarget": 0
   }
 }

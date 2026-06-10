@@ -20,7 +20,7 @@ no migration code. Writes are atomic (tmp + rename).
 When to call
 ------------
 - `persist()` after any transition that changes saved state — end of
-  baseline cal, end of MI cal, end of P300 cal, settings POST endpoints.
+  baseline cal, end of MI cal, settings POST endpoints.
 - `restore()` once at startup, from `app_state.py`.
 - `clear()` from `/calibrate/reset` (deletes the JSON + ASR pickle).
 
@@ -55,7 +55,9 @@ def persist() -> None:
                     "mi_gate_margin": state.mi.gate_margin,
                     "ssvep_window_s": state.ssvep.window_s,
                     "ssvep_threshold": state.ssvep.threshold,
+                    "ssvep_input": state.ssvep.input,
                     "ssvep_freqs": list(state.ssvep.freqs),
+                    "cognitive_input": state.cognitive_input,
                 },
                 "baseline": state.baseline,
                 "asr_fitted": state.asr_fitted,
@@ -63,13 +65,6 @@ def persist() -> None:
                     "fitted": dict(state.mi_cal.fitted),
                     "fit_results": _jsonify(state.mi_cal.fit_results),
                     "classes": list(state.mi_cal.classes),
-                },
-                "p300_cal": {
-                    "fitted": state.p300_cal.fitted,
-                    "cv_accuracy": state.p300_cal.cv_accuracy,
-                    "target_recall": state.p300_cal.target_recall,
-                    "n_target": state.p300_cal.n_target,
-                    "n_nontarget": state.p300_cal.n_nontarget,
                 },
             }
         os.makedirs(os.path.dirname(STATE_PATH) or ".", exist_ok=True)

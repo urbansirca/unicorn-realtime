@@ -84,7 +84,7 @@ class MICalConfig:
     rest_dur: float = 2.0          # relax between trials
     # record_dur is resolved at runtime from PipelineConfig.window_sec.
 
-    default_preset: str = "ku_mi"  # initial MI preset loaded at boot
+    default_preset: str = "riemann_clean"  # initial MI preset loaded at boot
 
 
 @dataclass(frozen=True)
@@ -110,46 +110,6 @@ class SSVEPConfig:
 
 
 @dataclass(frozen=True)
-class P300Config:
-    """4-button P300 oddball selector.
-
-    Each "trial" (calibration) or "selection" (runtime) consists of
-    `rounds_per_trial * n_targets` flashes — every target flashes once
-    per round in a randomized order. The frontend drives the schedule
-    and POSTs each onset; the backend stamps arrival with `local_clock()`
-    and retro-slices the EEG ring buffer once enough post-stim samples
-    have landed.
-
-    Epoch window: [-pre_ms, post_ms] relative to flash onset. The pre
-    segment is used for per-epoch baseline subtraction; `post_ms=800`
-    captures the rising edge, peak (~300 ms), and trailing return.
-
-    Bandpass is intentionally narrow — P300 lives below ~10 Hz, so
-    keeping higher frequencies in just hurts the LDA signal-to-noise.
-
-    `channels` are indices into ELECTRODES — Cz/Pz/Oz is the canonical
-    P300 montage (parietal/central midline).
-
-    `fs_downsampled` shrinks the feature vector before LDA: at 32 Hz
-    the 800 ms post-window is ~26 samples × 3 channels = ~78 features,
-    enough to capture P300 morphology without overfitting on the small
-    calibration set.
-    """
-    n_targets: int = 4
-    rounds_per_trial: int = 5
-    trials_per_target_calibrate: int = 2
-    pre_ms: float = 100.0
-    post_ms: float = 800.0
-    band: tuple[float, float] = (0.5, 12.0)
-    fs_downsampled: int = 32
-    channels: tuple[int, ...] = (2, 4, 6)   # Cz, Pz, Oz (indices into ELECTRODES)
-    cue_dur: float = 2.0
-    rest_dur: float = 1.5
-    epoch_slack_s: float = 0.15
-    weights_path: str = "weights/p300_lda.pkl"
-
-
-@dataclass(frozen=True)
 class MISmoothingConfig:
     """Default output-side stabilization for MI predictions.
 
@@ -168,4 +128,3 @@ PIPELINE = PipelineConfig()
 MI_CAL = MICalConfig()
 SSVEP = SSVEPConfig()
 MI_SMOOTHING = MISmoothingConfig()
-P300 = P300Config()

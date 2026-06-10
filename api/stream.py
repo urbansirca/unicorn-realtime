@@ -65,8 +65,8 @@ def _build_payload() -> dict:
             "ssvep": state.ssvep.latest,
             "ssvep_window_s": state.ssvep.window_s,
             "ssvep_threshold": state.ssvep.threshold,
-            "p300_cal": _p300_cal_public(),
-            "p300_run": _p300_run_public(),
+            "ssvep_input": state.ssvep.input,
+            "cognitive_input": state.cognitive_input,
             "status": asdict(state.status),
             "electrodes": ELECTRODES,
             "fs": FS,
@@ -75,42 +75,6 @@ def _build_payload() -> dict:
         state.eeg_new = []
         state.eeg_clean_new = []
     return payload
-
-
-def _p300_cal_public() -> dict:
-    """P300 calibration state minus the .internal buffers."""
-    cal = state.p300_cal
-    return {
-        "active": cal.active,
-        "phase": cal.phase,
-        "phase_remaining_s": cal.phase_remaining_s,
-        "trial_idx": cal.trial_idx,
-        "total_trials": cal.total_trials,
-        "current_target": cal.current_target,
-        "flashes_received": cal.flashes_received,
-        "flashes_per_trial": cal.flashes_per_trial,
-        "n_targets": cal.n_targets,
-        "fitted": cal.fitted,
-        "cv_accuracy": cal.cv_accuracy,
-        "target_recall": cal.target_recall,
-        "n_target": cal.n_target,
-        "n_nontarget": cal.n_nontarget,
-        "error": cal.error,
-    }
-
-
-def _p300_run_public() -> dict:
-    """P300 runtime selection state minus the .internal buffers."""
-    run = state.p300_run
-    return {
-        "active": run.active,
-        "phase": run.phase,
-        "flashes_received": run.flashes_received,
-        "flashes_per_selection": run.flashes_per_selection,
-        "n_targets": run.n_targets,
-        "selected_target": run.selected_target,
-        "scores": run.scores,
-    }
 
 
 def _mi_cal_public() -> dict:

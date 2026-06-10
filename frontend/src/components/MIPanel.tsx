@@ -2,8 +2,6 @@ import { useEffect, useState } from "react";
 import type { Frame } from "../types";
 
 const PRESET_LABELS: Record<string, string> = {
-  ku_mi: "KU-MI · left / right",
-  high_gamma: "High Gamma · rest / fists / feet",
   riemann_clean: "Riemann · clean signal",
   riemann_raw: "Riemann · HP-only raw",
 };
@@ -20,7 +18,7 @@ const API = "http://127.0.0.1:8000";
 export function MIPanel({ frame }: { frame: Frame | null }) {
   const mi = frame?.mi;
   const presets = frame?.mi_presets ?? {};
-  const activePreset = frame?.mi_preset ?? mi?.preset ?? "ku_mi";
+  const activePreset = frame?.mi_preset ?? mi?.preset ?? "riemann_clean";
 
   // While a swap is in flight the server is still publishing the old preset's
   // probs. Track the pending choice so the UI feels responsive.

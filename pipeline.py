@@ -5,7 +5,7 @@ Pulls samples from LSL, maintains a ring buffer, and on a fixed stride runs:
   - clean_pipeline (HP + ZapLine + IMU regression + ASR-if-fitted)
   - bandpower + cognitive_metrics
   - SSVEP CCA
-  - MI inference (NeuroRVQ or Riemannian, per current preset)
+  - MI inference (Riemannian)
 
 Every shared-state read/write goes through `state_lock` from app_state.
 Inference errors are caught and logged so a single bad window doesn't kill
@@ -17,19 +17,17 @@ from __future__ import annotations
 import os
 import time
 import numpy as np
-from pylsl import StreamInlet, local_clock, resolve_byprop
+from pylsl import StreamInlet, resolve_byprop
 
-from config import FS, N_EEG, PIPELINE, MI_CAL, P300
+from config import FS, N_EEG, PIPELINE, MI_CAL
 from app_state import (
     state, state_lock,
     model_holder, model_lock,
-    p300_holder, p300_lock,
     stop_event,
 )
 from modules.bandpower import bandpowers, cognitive_metrics
 from modules.clean_pipeline import PreprocessPipeline, clean_window, hp_filter
-from modules.mi import PRESETS, load_model, predict, preprocess_neurorvq
-from modules.p300 import P300LDA, extract_epoch, preprocess_epoch
+from modules.mi import PRESETS, load_model
 from modules.persistence import ASR_PATH, persist
 from modules.ssvep import SSVEPClassifier
 
@@ -63,10 +61,6 @@ def pipeline_worker() -> None:
         state.status.stream_name = info.name()
 
     buffer = np.zeros((PIPELINE.buffer_sec * FS, n_ch), dtype=np.float32)
-    # Parallel LSL-clock timestamps per sample — used by P300 to retro-slice
-    # epochs at known stim times. -inf so searchsorted on early uninitialized
-    # entries always lands past them.
-    ts_buffer = np.full(PIPELINE.buffer_sec * FS, -np.inf, dtype=np.float64)
     samples_seen = 0
     since_last_infer = 0
 
@@ -83,27 +77,23 @@ def pipeline_worker() -> None:
         except Exception as e:
             print(f"[pipeline] ASR restore failed: {e}")
 
+    # Try to load the MI model. On a fresh install (no calibration yet) the
+    # weights file doesn't exist — that's fine, we just leave model=None and
+    # the inference branch below skips MI until the user calibrates.
     print(f"[pipeline] loading MI model (preset={model_holder.preset})...")
     with model_lock:
         if model_holder.model is None:
-            try:
-                model_holder.model = load_model(model_holder.preset)
-            except Exception as e:
-                # Persisted preset's weights aren't available (deleted, never
-                # fitted, etc.). Fall back to the default and keep running.
-                print(f"[pipeline] could not load preset '{model_holder.preset}': {e}; "
-                      f"falling back to {MI_CAL.default_preset}")
-                model_holder.preset = MI_CAL.default_preset
-                with state_lock:
-                    state.mi.preset = MI_CAL.default_preset
-                model_holder.model = load_model(model_holder.preset)
-    with p300_lock:
-        if p300_holder.model is None and os.path.exists(P300.weights_path):
-            try:
-                p300_holder.model = P300LDA.load(P300.weights_path)
-                print(f"[pipeline] P300 LDA loaded from {P300.weights_path}")
-            except Exception as e:
-                print(f"[pipeline] P300 load failed: {e}")
+            for candidate in (model_holder.preset, MI_CAL.default_preset):
+                try:
+                    model_holder.model = load_model(candidate)
+                    model_holder.preset = candidate
+                    with state_lock:
+                        state.mi.preset = candidate
+                    break
+                except Exception as e:
+                    print(f"[pipeline] could not load preset '{candidate}': {e}")
+            if model_holder.model is None:
+                print("[pipeline] no MI model loaded — run MI calibration to fit one")
     ssvep_clf = SSVEPClassifier(list(state.ssvep.freqs), FS, channels=[4, 5, 6, 7])
     print("[pipeline] running")
 
@@ -112,23 +102,16 @@ def pipeline_worker() -> None:
     last_preset: str | None = None
 
     while not stop_event.is_set():
-        chunk, ts_chunk = inlet.pull_chunk(timeout=0.1, max_samples=250)
+        chunk, _ = inlet.pull_chunk(timeout=0.1, max_samples=250)
         if not chunk:
             continue
         arr = np.asarray(chunk, dtype=np.float32)
-        ts_arr = np.asarray(ts_chunk, dtype=np.float64)
         n = len(arr)
         buffer[:-n] = buffer[n:]
         buffer[-n:] = arr
-        ts_buffer[:-n] = ts_buffer[n:]
-        ts_buffer[-n:] = ts_arr
         samples_seen += n
         since_last_infer += n
         baseline_just_finished = False
-
-        # P300 epoch processing runs on every chunk (not gated on infer
-        # stride) so the queue drains promptly.
-        _p300_tick(buffer, ts_buffer)
 
         with state_lock:
             state.eeg_new.extend(arr[:, :N_EEG].tolist())
@@ -221,36 +204,45 @@ def pipeline_worker() -> None:
                 imu_raw = window[:, 8:14].T
                 eeg_clean = clean_window(eeg_raw, imu_raw, cleaning_pipeline, fs=FS)
 
-            bp = bandpowers(eeg_clean, FS)
-            cog = cognitive_metrics(eeg_clean, FS)
-
+            # Per-consumer input selection. Lazily compute the HP-only variant
+            # so we only pay for it when something actually wants "raw".
             with state_lock:
+                cog_input = state.cognitive_input
+                ssvep_input = state.ssvep.input
                 ssvep_win_s = state.ssvep.window_s
                 ssvep_threshold = state.ssvep.threshold
+
+            _eeg_raw_hp: np.ndarray | None = None
+            def _hp_only() -> np.ndarray:
+                nonlocal _eeg_raw_hp
+                if _eeg_raw_hp is None:
+                    _eeg_raw_hp = hp_filter(eeg_raw.astype(np.float64), fs=FS)
+                return _eeg_raw_hp
+
+            eeg_for_cog = eeg_clean if cog_input == "clean" else _hp_only()
+            eeg_for_ssvep = eeg_clean if ssvep_input == "clean" else _hp_only()
+
+            bp = bandpowers(eeg_for_cog, FS)
+            cog = cognitive_metrics(eeg_for_cog, FS)
+
             ssvep_n = max(int(FS), min(int(ssvep_win_s * FS), win_samples))
-            ssvep_freq, ssvep_corrs = ssvep_clf.predict(eeg_clean[:, -ssvep_n:])
+            ssvep_freq, ssvep_corrs = ssvep_clf.predict(eeg_for_ssvep[:, -ssvep_n:])
             ssvep_max_corr = float(np.max(ssvep_corrs))
             ssvep_predicted: float | None = (
                 float(ssvep_freq) if ssvep_max_corr >= ssvep_threshold else None
             )
 
-            # MI inference: Riemann consumes 250 Hz EEG directly (cleaned or HP-only,
-            # per the loaded pickle); NeuroRVQ needs notch/bandpass/downsample to 200 Hz.
+            # MI inference: Riemann consumes 250 Hz EEG directly (cleaned or
+            # HP-only, per the loaded pickle). Skipped if no model is fitted
+            # yet — the worker still publishes bandpower + cognitive + SSVEP.
             model = model_holder.model
-            cur_cfg = PRESETS[model_holder.preset]
-            kind = cur_cfg.get("kind", "neurorvq")
-            if kind == "riemann":
-                if cur_cfg.get("input") == "raw":
-                    eeg_for_riemann = hp_filter(
-                        window[:, :N_EEG].T.astype(np.float64), fs=FS
-                    )
-                else:
-                    eeg_for_riemann = eeg_clean
-                mi_class, mi_probs = model.predict(eeg_for_riemann)
+            if model is None:
+                mi_class, mi_probs = None, None
             else:
-                x = preprocess_neurorvq(eeg_clean)
-                mi_class, mi_probs = predict(model, x)
-            mi_probs = np.asarray(mi_probs)
+                cur_cfg = PRESETS[model_holder.preset]
+                eeg_for_riemann = _hp_only() if cur_cfg.get("input") == "raw" else eeg_clean
+                mi_class, mi_probs = model.predict(eeg_for_riemann)
+                mi_probs = np.asarray(mi_probs)
         except Exception as e:
             print(f"[pipeline] inference error: {e}")
             continue
@@ -270,35 +262,42 @@ def pipeline_worker() -> None:
                 ema_probs = None
                 last_preset = cur_preset
 
-            if state.mi.smooth:
-                alpha = float(state.mi.ema_alpha)
-                if ema_probs is None or ema_probs.shape != mi_probs.shape:
-                    ema_probs = mi_probs.copy()
+            if model is None or mi_probs is None:
+                # No MI classifier loaded yet (fresh install, calibration
+                # not run, or weights deleted). Publish None so the WS
+                # consumer can show "no MI" rather than stale predictions.
+                state.mi.preset = cur_preset
+                state.mi.latest = None
+            else:
+                if state.mi.smooth:
+                    alpha = float(state.mi.ema_alpha)
+                    if ema_probs is None or ema_probs.shape != mi_probs.shape:
+                        ema_probs = mi_probs.copy()
+                    else:
+                        ema_probs = alpha * mi_probs + (1.0 - alpha) * ema_probs
+                    display = ema_probs
                 else:
-                    ema_probs = alpha * mi_probs + (1.0 - alpha) * ema_probs
-                display = ema_probs
-            else:
-                # Drop EMA history so re-enabling smoothing starts fresh.
-                ema_probs = None
-                display = mi_probs
+                    # Drop EMA history so re-enabling smoothing starts fresh.
+                    ema_probs = None
+                    display = mi_probs
 
-            top_idx = int(display.argmax())
-            if len(display) >= 2:
-                top_two = np.partition(display, -2)[-2:]
-                margin = float(top_two.max() - top_two.min())
-            else:
-                margin = 1.0
-            gated = bool(state.mi.smooth and margin < float(state.mi.gate_margin))
-            label = "—" if gated else model.classes[top_idx]
+                top_idx = int(display.argmax())
+                if len(display) >= 2:
+                    top_two = np.partition(display, -2)[-2:]
+                    margin = float(top_two.max() - top_two.min())
+                else:
+                    margin = 1.0
+                gated = bool(state.mi.smooth and margin < float(state.mi.gate_margin))
+                label = "—" if gated else model.classes[top_idx]
 
-            state.mi.preset = cur_preset
-            state.mi.latest = {
-                "class": label,
-                "probs": display.tolist(),
-                "preset": cur_preset,
-                "classes": list(model.classes),
-                "gated": gated,
-            }
+                state.mi.preset = cur_preset
+                state.mi.latest = {
+                    "class": label,
+                    "probs": display.tolist(),
+                    "preset": cur_preset,
+                    "classes": list(model.classes),
+                    "gated": gated,
+                }
 
             # Baseline calibration: aggregate cognitive samples + cleaned EEG
             # strides; finalize both when the window elapses.
@@ -343,174 +342,6 @@ def pipeline_worker() -> None:
             # block above exits so we don't recurse the lock.
             persist()
             baseline_just_finished = False
-
-
-def _p300_tick(buffer: np.ndarray, ts_buffer: np.ndarray) -> None:
-    """Drain ripe P300 stim events and advance the cal/run phase machines.
-
-    Called every LSL chunk pull. Two responsibilities:
-      1. For each pending stim whose post-stim window has elapsed,
-         extract the epoch, feature-process it, and either:
-           - cal mode: append (features, label) to the training set
-           - run mode: add its LDA score to the per-target bucket
-      2. Advance the time-driven phases (cue, rest, post-fitting cleanup).
-
-    Mutations to AppState happen under state_lock; numerical work
-    (epoch extraction, LDA scoring) runs outside the lock with snapshots.
-    """
-    now = local_clock()
-    ripe_window = (P300.post_ms / 1000.0) + P300.epoch_slack_s
-
-    # ---- 1. Snapshot ripe events ------------------------------------------
-    with state_lock:
-        cal = state.p300_cal
-        run = state.p300_run
-
-        cal_ripe: list = []
-        keep: list = []
-        for ev in cal.internal.pending:
-            (cal_ripe if now - ev.t_stim >= ripe_window else keep).append(ev)
-        cal.internal.pending = keep
-
-        run_ripe: list = []
-        keep = []
-        for ev in run.internal.pending:
-            (run_ripe if now - ev.t_stim >= ripe_window else keep).append(ev)
-        run.internal.pending = keep
-
-    # ---- 2. Process calibration epochs ------------------------------------
-    do_fit = False
-    fit_payload = None
-    for ev in cal_ripe:
-        epoch = extract_epoch(buffer, ts_buffer, N_EEG, ev.t_stim,
-                              P300.pre_ms, P300.post_ms, FS)
-        if epoch is None:
-            continue
-        try:
-            feat = preprocess_epoch(epoch, FS, P300.band, P300.pre_ms,
-                                    P300.fs_downsampled, P300.channels)
-        except Exception as e:
-            print(f"[p300] preprocess error: {e}")
-            continue
-        label = int(ev.target_id == ev.cued_target)
-        with state_lock:
-            cal = state.p300_cal
-            if not cal.active:
-                # Calibration was stopped while this epoch was queued; drop it.
-                continue
-            cal.internal.epochs.append(feat)
-            cal.internal.labels.append(label)
-            cal.flashes_received += 1
-            if cal.flashes_received >= cal.flashes_per_trial:
-                cal.trial_idx += 1
-                cal.flashes_received = 0
-                if cal.trial_idx >= cal.total_trials:
-                    cal.phase = "fitting"
-                    cal.phase_remaining_s = 0.0
-                    if not cal.internal.fit_started:
-                        cal.internal.fit_started = True
-                        do_fit = True
-                        fit_payload = (
-                            np.asarray(cal.internal.epochs, dtype=np.float64),
-                            np.asarray(cal.internal.labels, dtype=np.int64),
-                        )
-                else:
-                    cal.phase = "rest"
-                    cal.internal.phase_start = time.time()
-                    cal.internal.phase_dur = P300.rest_dur
-
-    # ---- 3. Process runtime epochs ----------------------------------------
-    pred_to_set: int | None = None
-    scores_snapshot: list[float] | None = None
-    with p300_lock:
-        model = p300_holder.model
-    for ev in run_ripe:
-        if model is None:
-            continue
-        epoch = extract_epoch(buffer, ts_buffer, N_EEG, ev.t_stim,
-                              P300.pre_ms, P300.post_ms, FS)
-        if epoch is None:
-            continue
-        try:
-            feat = preprocess_epoch(epoch, FS, P300.band, P300.pre_ms,
-                                    P300.fs_downsampled, P300.channels)
-            s = model.score(feat)
-        except Exception as e:
-            print(f"[p300] run inference error: {e}")
-            continue
-        with state_lock:
-            run = state.p300_run
-            if not run.active:
-                continue
-            if 0 <= ev.target_id < len(run.scores):
-                run.scores[ev.target_id] += s
-            run.flashes_received += 1
-            if run.flashes_received >= run.flashes_per_selection:
-                run.phase = "done"
-                run.active = False
-                run.selected_target = int(np.argmax(np.asarray(run.scores)))
-                pred_to_set = run.selected_target
-                scores_snapshot = list(run.scores)
-
-    if pred_to_set is not None:
-        print(f"[p300] selection={pred_to_set}  scores={[f'{v:+.2f}' for v in scores_snapshot or []]}")
-
-    # ---- 4. Time-driven phase transitions (cue/rest) ----------------------
-    with state_lock:
-        cal = state.p300_cal
-        if cal.active and cal.phase in ("cue", "rest"):
-            elapsed = time.time() - (cal.internal.phase_start or time.time())
-            rem = cal.internal.phase_dur - elapsed
-            cal.phase_remaining_s = max(0.0, rem)
-            if rem <= 0.0:
-                if cal.phase == "cue":
-                    cal.phase = "flashing"
-                    cal.phase_remaining_s = 0.0
-                elif cal.phase == "rest":
-                    cal.phase = "cue"
-                    cal.current_target = int(cal.internal.seq[cal.trial_idx])
-                    cal.internal.phase_start = time.time()
-                    cal.internal.phase_dur = P300.cue_dur
-                    cal.phase_remaining_s = P300.cue_dur
-
-    if do_fit and fit_payload is not None:
-        _run_p300_fit(*fit_payload)
-
-
-def _run_p300_fit(X: np.ndarray, y: np.ndarray) -> None:
-    """Fit + persist the P300 LDA, then publish results to state."""
-    try:
-        lda = P300LDA()
-        res = lda.fit(X, y)
-        lda.save(P300.weights_path)
-        with p300_lock:
-            p300_holder.model = lda
-        with state_lock:
-            cal = state.p300_cal
-            cal.phase = "done"
-            cal.active = False
-            cal.fitted = True
-            cal.cv_accuracy = res["cv_accuracy"]
-            cal.target_recall = res["target_recall"]
-            cal.n_target = res["n_target"]
-            cal.n_nontarget = res["n_nontarget"]
-            cal.error = None
-            cal.internal.epochs = []
-            cal.internal.labels = []
-        persist()
-        print(f"[p300-cal] CV acc={res['cv_accuracy']:.3f} "
-              f"recall@target={res['target_recall']:.3f} "
-              f"(n_target={res['n_target']}, n_nontarget={res['n_nontarget']}) "
-              f"→ {P300.weights_path}")
-    except Exception as e:
-        with state_lock:
-            cal = state.p300_cal
-            cal.phase = "error"
-            cal.active = False
-            cal.error = str(e)
-            cal.internal.epochs = []
-            cal.internal.labels = []
-        print(f"[p300-cal] fit failed: {e}")
 
 
 def _run_riemann_fit(

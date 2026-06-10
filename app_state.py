@@ -21,7 +21,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
-from config import MI_SMOOTHING, P300, SSVEP
+from config import MI_SMOOTHING, SSVEP
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +129,7 @@ class MIPredictionState:
     Smoothing fields are runtime-tunable; defaults come from `MI_SMOOTHING`
     in config.py.
     """
-    preset: str = "ku_mi"
+    preset: str = "riemann_clean"
     smooth: bool = MI_SMOOTHING.smooth
     ema_alpha: float = MI_SMOOTHING.ema_alpha
     gate_margin: float = MI_SMOOTHING.gate_margin
@@ -150,111 +150,17 @@ class SSVEPState:
 
     `threshold` gates max-CCA correlation; below it `latest.predicted_freq`
     is None ("no selection") rather than the argmax of weak correlations.
+
+    `input` selects which signal CCA consumes: "clean" = full HP+ZapLine+
+    IMU+ASR pipeline output, "raw" = HP-only (mirrors the riemann_raw MI
+    variant). Useful for A/B-testing whether the cleaning pipeline is
+    helping or hurting CCA performance.
     """
     freqs: list[float] = field(default_factory=lambda: list(SSVEP.freqs))
     window_s: float = SSVEP.default_window_s
     threshold: float = SSVEP.default_threshold
+    input: str = "clean"                   # "clean" | "raw"
     latest: dict[str, Any] | None = None   # {freqs, corrs, predicted_freq, max_corr}
-
-
-# ---------------------------------------------------------------------------
-# P300 (4-button oddball)
-# ---------------------------------------------------------------------------
-
-@dataclass
-class P300StimEvent:
-    """One flash awaiting its post-stim window.
-
-    `t_stim` is in the LSL clock domain (`pylsl.local_clock()`) — same
-    domain as the per-sample timestamps in the worker's `ts_buffer`,
-    so retro-slicing is just a `searchsorted`.
-
-    `cued_target` is the label channel for calibration mode (the target
-    the user is attending to). None in runtime mode.
-    """
-    t_stim: float
-    target_id: int
-    cued_target: int | None
-    mode: str   # "calibrate" | "run"
-
-
-@dataclass
-class P300CalInternal:
-    """Calibration trial buffers + pending epoch queue.
-
-    `seq` is the cued-target schedule (shuffled at start).
-    `epochs`/`labels` accumulate as ripe epochs are processed; the LDA
-    fits on them at the end. `pending` holds events whose post-stim
-    window hasn't elapsed yet.
-    """
-    seq: list[int] = field(default_factory=list)
-    epochs: list[Any] = field(default_factory=list)           # list of np.ndarray (feature vectors)
-    labels: list[int] = field(default_factory=list)
-    pending: list[P300StimEvent] = field(default_factory=list)
-    phase_start: float | None = None
-    phase_dur: float = 0.0
-    fit_started: bool = False
-
-
-@dataclass
-class P300CalibrationState:
-    """Cued P300 calibration controller.
-
-    Phase machine:
-      idle → cue (P300.cue_dur) → flashing (until N flashes processed) →
-      rest (P300.rest_dur) → next cue OR fitting → done/error.
-
-    `flashes_received` counts *processed* epochs (ripe ones whose buffer
-    window has filled), not posted flashes. Trial advances on the count
-    rather than on a timer, so the rest period actually starts after the
-    final epoch of the trial has been captured.
-
-    `cv_accuracy` is the 5-fold CV total accuracy; `target_recall` is
-    the more meaningful metric (TPR on the rare class).
-    """
-    active: bool = False
-    phase: str = "idle"              # idle | cue | flashing | rest | fitting | done | error
-    phase_remaining_s: float = 0.0
-    trial_idx: int = 0
-    total_trials: int = 0
-    current_target: int | None = None
-    flashes_received: int = 0
-    flashes_per_trial: int = 0
-    n_targets: int = P300.n_targets
-    fitted: bool = False
-    cv_accuracy: float | None = None
-    target_recall: float | None = None
-    n_target: int = 0
-    n_nontarget: int = 0
-    error: str | None = None
-    internal: P300CalInternal = field(default_factory=P300CalInternal)
-
-
-@dataclass
-class P300RunInternal:
-    pending: list[P300StimEvent] = field(default_factory=list)
-
-
-@dataclass
-class P300RunState:
-    """Runtime selection: one selection = R rounds × N targets flashes.
-
-    `scores` is a per-target sum of LDA `decision_function` values across
-    all flashes for that target. After the last flash is processed,
-    `selected_target = argmax(scores)`.
-
-    Phase machine:
-      idle → flashing (until N flashes processed) → done.
-    Frontend resets to idle to start a new selection.
-    """
-    active: bool = False
-    phase: str = "idle"              # idle | flashing | done
-    flashes_received: int = 0
-    flashes_per_selection: int = 0
-    n_targets: int = P300.n_targets
-    selected_target: int | None = None
-    scores: list[float] = field(default_factory=list)
-    internal: P300RunInternal = field(default_factory=P300RunInternal)
 
 
 # ---------------------------------------------------------------------------
@@ -277,14 +183,19 @@ class AppState:
     mi_cal: MICalibrationState = field(default_factory=MICalibrationState)
     mi: MIPredictionState = field(default_factory=MIPredictionState)
     ssvep: SSVEPState = field(default_factory=SSVEPState)
-    p300_cal: P300CalibrationState = field(default_factory=P300CalibrationState)
-    p300_run: P300RunState = field(default_factory=P300RunState)
 
     # Latest pipeline outputs (overwritten each inference tick).
     bandpower: dict[str, list[float]] | None = None   # {band: per-channel power}
     cognitive: dict[str, float] | None = None         # {metric: value}
     baseline: dict[str, Any] | None = None            # {mean: {metric: v}, std: {metric: v}}
     asr_fitted: bool = False                          # True after PreprocessPipeline.fit() succeeds
+
+    # Input selector for bandpower + cognitive_metrics (both share the same
+    # window, so one toggle controls both). "clean" = full HP+ZapLine+IMU+ASR
+    # output; "raw" = HP-only. Lives at AppState top-level rather than in a
+    # CognitiveState class because the matching outputs (bandpower, cognitive,
+    # baseline) are already flat fields here.
+    cognitive_input: str = "clean"                    # "clean" | "raw"
 
     # Per-tick streaming buffers — appended by the worker, drained by the WS
     # handler. List-of-list-of-float so they JSON-serialize directly.
@@ -310,7 +221,7 @@ class ModelHolder:
     `state_lock` to be held during model loads otherwise.
     """
     model: Any = None
-    preset: str = "ku_mi"
+    preset: str = "riemann_clean"
 
 
 # ---------------------------------------------------------------------------
@@ -322,17 +233,6 @@ state_lock: threading.Lock = threading.Lock()
 
 model_holder: ModelHolder = ModelHolder()
 model_lock: threading.Lock = threading.Lock()
-
-
-# P300 classifier lives in its own holder so the (rare) refit doesn't
-# need to coordinate with the (frequent) MI model swap.
-@dataclass
-class P300Holder:
-    model: Any = None
-
-p300_holder: P300Holder = P300Holder()
-p300_lock: threading.Lock = threading.Lock()
-
 
 stop_event: threading.Event = threading.Event()
 
@@ -352,14 +252,6 @@ def _seed_mi_cal_from_disk() -> None:
 
 
 _seed_mi_cal_from_disk()
-
-
-def _seed_p300_from_disk() -> None:
-    """Mark P300 fitted=True if a weights file already exists on disk."""
-    state.p300_cal.fitted = os.path.exists(P300.weights_path)
-
-
-_seed_p300_from_disk()
 
 
 def _restore_persisted_state() -> None:
@@ -385,6 +277,8 @@ def _restore_persisted_state() -> None:
     if "mi_gate_margin" in s:  state.mi.gate_margin   = float(s["mi_gate_margin"])
     if "ssvep_window_s" in s:  state.ssvep.window_s   = float(s["ssvep_window_s"])
     if "ssvep_threshold" in s: state.ssvep.threshold  = float(s["ssvep_threshold"])
+    if "ssvep_input" in s:     state.ssvep.input      = str(s["ssvep_input"])
+    if "cognitive_input" in s: state.cognitive_input  = str(s["cognitive_input"])
     if s.get("ssvep_freqs"):   state.ssvep.freqs      = [float(f) for f in s["ssvep_freqs"]]
 
     if data.get("baseline"):   state.baseline         = data["baseline"]
@@ -394,13 +288,6 @@ def _restore_persisted_state() -> None:
     if "fit_results" in mc:  state.mi_cal.fit_results = mc["fit_results"]
     if "classes" in mc and mc["classes"]:
         state.mi_cal.classes = list(mc["classes"])
-
-    pc = data.get("p300_cal", {})
-    if "fitted" in pc:        state.p300_cal.fitted        = bool(pc["fitted"])
-    if "cv_accuracy" in pc:   state.p300_cal.cv_accuracy   = pc["cv_accuracy"]
-    if "target_recall" in pc: state.p300_cal.target_recall = pc["target_recall"]
-    if "n_target" in pc:      state.p300_cal.n_target      = int(pc["n_target"])
-    if "n_nontarget" in pc:   state.p300_cal.n_nontarget   = int(pc["n_nontarget"])
 
     print("[persist] state restored from disk")
 

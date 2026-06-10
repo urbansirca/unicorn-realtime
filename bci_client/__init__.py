@@ -22,10 +22,6 @@ Quick start
     def handle(freq):
         print(f"SSVEP → {freq} Hz")
 
-    @bci.on_p300_select
-    def handle(target_id):
-        print(f"P300 → button {target_id + 1}")
-
     bci.run()                                    # blocks; Ctrl-C to quit
 
 
@@ -45,10 +41,6 @@ on_ssvep_select(freq)
     Continuous classifier; fires when the predicted frequency CHANGES
     (and only when above the CCA threshold). `freq` is the Hz value
     the user is attending to.
-
-on_p300_select(target_id)
-    Discrete event; fires once when a P300 selection round completes
-    (rising edge into "done" phase). `target_id` is 0..N-1.
 
 on_bandpower(bp)          — every frame, bp = {delta:[...], theta:[...], ...}
 on_cognitive(cog)         — every frame, cog = {engagement, theta_beta_frontal, ...}
@@ -94,14 +86,12 @@ class BCIClient:
         self._cb_frame: list[Callable[[Frame], None]] = []
         self._cb_mi: list[Callable[[str, list[float]], None]] = []
         self._cb_ssvep: list[Callable[[float], None]] = []
-        self._cb_p300: list[Callable[[int], None]] = []
         self._cb_bandpower: list[Callable[[dict], None]] = []
         self._cb_cognitive: list[Callable[[dict], None]] = []
 
         # Last-state for edge detection
         self._last_mi_class: str | None = None
         self._last_ssvep_freq: float | None = None
-        self._last_p300_phase: str | None = None
 
         # Most-recent values (for polling-style access)
         self.latest_frame: Frame | None = None
@@ -123,9 +113,6 @@ class BCIClient:
 
     def on_ssvep_select(self, fn: Callable[[float], None]):
         self._cb_ssvep.append(fn); return fn
-
-    def on_p300_select(self, fn: Callable[[int], None]):
-        self._cb_p300.append(fn); return fn
 
     def on_bandpower(self, fn: Callable[[dict], None]):
         self._cb_bandpower.append(fn); return fn
@@ -211,18 +198,6 @@ class BCIClient:
                 if f is not None:
                     for cb in self._cb_ssvep:
                         _safe_call(cb, float(f))
-
-        # P300: rising-edge into "done" phase emits one selection event.
-        p300 = frame.get("p300_run")
-        if p300:
-            phase = p300.get("phase")
-            tgt = p300.get("selected_target")
-            if (phase == "done"
-                and self._last_p300_phase != "done"
-                and tgt is not None):
-                for cb in self._cb_p300:
-                    _safe_call(cb, int(tgt))
-            self._last_p300_phase = phase
 
 
 def _safe_call(fn: Callable, *args) -> None:

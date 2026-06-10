@@ -28,9 +28,8 @@ ASR (meegkit.asr.ASR)
     `cutoff` standard deviations of the baseline distribution. Until fitted,
     this stage is a no-op.
 
-Downstream per-feature filtering (bandpass to a band of interest, downsampling
-to a model's expected rate, CAR, etc.) lives in each consumer module — see
-`modules/mi.preprocess_neurorvq` and `modules/riemann_mi.RiemannMI`.
+Downstream per-feature filtering (bandpass to a band of interest, etc.)
+lives in each consumer module — see `modules/riemann_mi.RiemannMI`.
 """
 
 import contextlib

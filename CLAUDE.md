@@ -1,7 +1,7 @@
 # CLAUDE.md — building apps on this BCI platform
 
 You are helping a hackathon participant write an app that responds to live
-brain signals. The hard parts (EEG acquisition, cleaning, three classifiers,
+brain signals. The hard parts (EEG acquisition, cleaning, two classifiers,
 calibration UI) are already built. **Your job is to help the participant
 build a NEW APP on top — not to modify the backend.**
 
@@ -15,8 +15,7 @@ This file is your context. Read it before suggesting code.
 - A new app, usually in `examples/<name>.py` or in a folder the participant
   picks (`apps/their_idea/`, etc.).
 - This app subscribes to the BCI signal feed via the `bci_client` SDK and
-  reacts to events (MI class changes, SSVEP frequency picks, P300
-  selections).
+  reacts to events (MI class changes, SSVEP frequency picks).
 
 ### You are NOT touching, unless explicitly asked
 
@@ -26,7 +25,7 @@ problem the participant doesn't have time to debug.
 | Don't touch | Why |
 |---|---|
 | `server.py`, `pipeline.py`, `app_state.py` | The backend — owns LSL, buffering, classifiers, state. |
-| `modules/` | Signal processing internals (cleaning, MI, SSVEP, P300, persistence). |
+| `modules/` | Signal processing internals (cleaning, MI, SSVEP, persistence). |
 | `bci_client/` | The SDK. Treat as a stable API. |
 | `frontend/` | The dashboard (used as a debugger). |
 | `weights/` | Calibration outputs. Deleting these forces a re-calibration. |
@@ -61,6 +60,34 @@ For real headset: `./start.sh --real`. For headless dev (no dashboard):
 The dashboard is the calibration tool AND a live signal-quality monitor —
 the participant should leave it open in a browser tab.
 
+### Connecting a real Unicorn headset — set the serial device name
+
+`unicorn2lsl.py` reads the Unicorn's serial port path from a `.env` file
+at the repo root. The variable is `SERIAL_DEVICE`. If it's missing or
+wrong, `./start.sh --real` will crash with a connection error from
+`pyserial` and no helpful explanation.
+
+Find the device path while the headset is paired:
+
+```bash
+# macOS / Linux — look for an entry that includes "Unicorn":
+ls /dev/tty.*Unicorn* 2>/dev/null || ls /dev/tty.* | grep -i unicorn
+# Typical macOS result: /dev/tty.UN-20240601-XXXX
+```
+
+Then write it to `.env`:
+
+```bash
+echo 'SERIAL_DEVICE=/dev/tty.UN-20240601-XXXX' > .env
+```
+
+The simulator (`./start.sh` without `--real`) ignores this — it
+generates synthetic LSL data and doesn't touch a serial port. So you
+only need `.env` when running against a real device.
+
+If a participant says "the real headset isn't connecting," check the
+`.env` file FIRST. 80% of the time that's the cause.
+
 ---
 
 ## 2. Architecture in one diagram
@@ -73,15 +100,14 @@ unicorn2lsl_sim.py        LSL → 5s ring buffer                       (frontend
                           → cleaning (HP + ZapLine + IMU + ASR)      Calibration UI +
                           → bandpower + cognitive metrics             observability.
                           → SSVEP (CCA, continuous)                   *Always open during dev.*
-                          → MI (Riemann / NeuroRVQ, continuous)
-                          → P300 (LDA, event-driven)              ──► Participant app
+                          → MI (Riemann, continuous)              ──► Participant app
                                                                        (THIS IS WHAT YOU BUILD)
-                        HTTP /calibrate /mi /ssvep /p300                Subscribes via
+                        HTTP /calibrate /mi /ssvep                      Subscribes via
                         WebSocket /ws  (10 Hz state snapshot)            bci_client.BCIClient.
 ```
 
 The dashboard and the participant's app are **independent WS clients**.
-They don't interfere with each other (with one P300 exception — see §10).
+They don't interfere with each other.
 
 ### Settings are global — the dashboard and your app share one backend
 
@@ -93,15 +119,15 @@ client. Implications:
 - If the participant moves the SSVEP threshold slider on the dashboard,
   the next `on_ssvep_select` event in their app will reflect the new
   threshold within ~1 second (one inference tick).
-- If they switch the active MI preset from `ku_mi` to `riemann_clean` on
-  the dashboard, their app's `on_mi_class` callback starts firing
-  `'left'/'right'/'none'` instead of `'left'/'right'`.
+- If they switch the active MI preset from `riemann_clean` to
+  `riemann_raw` on the dashboard, their app's `on_mi_class` callback
+  reflects the swap on the next inference tick.
 - If they enable MI smoothing on the dashboard, their app sees fewer
   spurious class changes.
 - There is no per-client configuration. Settings that the participant
   changes from inside their app code (by POSTing to `/mi/settings`,
   `/ssvep/threshold`, etc.) will also affect the dashboard's display.
-- All settings persist to disk (`weights/state.json`) — see §11. So
+- All settings persist to disk (`weights/state.json`) — see §12. So
   these changes survive a backend restart.
 
 Settings that are shared:
@@ -115,7 +141,7 @@ Settings that are shared:
 | `model_holder.preset` (active MI classifier) | MI tab dropdown | Every inference tick |
 | Baseline (cognitive z-score mean/std) | Calibrate tab | Every inference tick |
 | ASR cleaning fit | Calibrate tab | Every inference tick |
-| MI / P300 classifier weights | MI Calibrate / P300 tabs | Loaded at worker start; can be hot-swapped via `POST /mi/preset` |
+| MI classifier weights | MI Calibrate tab | Loaded at worker start; can be hot-swapped via `POST /mi/preset` |
 
 **Practical guidance for the participant's app**: don't change settings
 from your app unless you really need to. Treat the dashboard as the
@@ -152,12 +178,6 @@ def handle(label: str, probs: list[float]) -> None:
 def handle(freq: float) -> None:
     # Fires when the predicted SSVEP frequency CHANGES (and is above the
     # CCA threshold). `freq` is the Hz value the user is attending to.
-    ...
-
-@bci.on_p300_select
-def handle(target_id: int) -> None:
-    # Fires once per completed P300 selection round (rising-edge into the
-    # "done" phase). `target_id` is 0..N-1 (4 by default).
     ...
 
 @bci.on_frame
@@ -206,7 +226,6 @@ Callbacks run in the SDK's WebSocket thread, NOT the main thread. For:
 - **pygame**: have the callback write to a shared dict; have the render
   loop read from it. (See `examples/mi_breakout.py`.)
 - **tkinter**: marshal back to the main thread with `root.after(0, lambda: ...)`.
-  (See `examples/p300_composer.py`.)
 - **Plain terminal scripts**: print or do small work directly in the
   callback — no marshaling needed.
 
@@ -244,18 +263,6 @@ type Frame = {
     max_corr: number;
   } | null;
 
-  // Discrete P300 selection state. Selection done = phase === "done"
-  // with selected_target set.
-  p300_run: {
-    active: boolean;
-    phase: "idle" | "flashing" | "done";
-    flashes_received: number;
-    flashes_per_selection: number;
-    n_targets: number;
-    selected_target: number | null;
-    scores: number[];     // running per-target LDA scores during flashing
-  };
-
   // Continuous metrics.
   bandpower: { delta: number[]; theta: number[]; alpha: number[];
                beta: number[]; gamma: number[] } | null;
@@ -274,7 +281,6 @@ type Frame = {
   calibration: { active: boolean; remaining_s: number; duration_s: number };
   asr_fitted: boolean;
   mi_cal: { ... };       // MI calibration progress
-  p300_cal: { ... };     // P300 calibration progress
   baseline: { mean: ..., std: ... } | null;
 
   // Settings (read-only here; mutate via HTTP).
@@ -332,46 +338,13 @@ to track the previous value.
 ## 5. HTTP endpoints participants might call
 
 Most HTTP endpoints are control-plane stuff for the dashboard. The
-participant's app rarely needs them. The exceptions are P300 selection
-control, since P300 is event-driven and apps drive selections.
-
-### P300 — start/stop a selection round programmatically
-
-```python
-import urllib.request, json
-
-# Start a selection: tells the backend to expect flashes for the next round.
-req = urllib.request.Request(
-    "http://localhost:8000/p300/run/start",
-    data=json.dumps({"rounds": 5}).encode(),  # 5 rounds × 4 targets = 20 flashes
-    headers={"Content-Type": "application/json"},
-    method="POST",
-)
-urllib.request.urlopen(req).read()
-
-# Post a flash event. Backend records arrival time and uses it to extract
-# the post-stimulus EEG epoch. Call this on each visual flash from the app.
-req = urllib.request.Request(
-    "http://localhost:8000/p300/stim",
-    data=json.dumps({"target_id": 2}).encode(),  # which target flashed
-    headers={"Content-Type": "application/json"},
-    method="POST",
-)
-urllib.request.urlopen(req).read()
-
-# Stop early (optional).
-urllib.request.urlopen(urllib.request.Request(
-    "http://localhost:8000/p300/run/stop", data=b"", method="POST"
-)).read()
-```
-
-The selection result arrives via `bci.on_p300_select`. See
-`examples/p300_composer.py` for a complete flash-driving app.
+participant's app rarely needs them. Settings can be POSTed from an app
+if you really need to, but normally the dashboard is the place to tune.
 
 ### Settings (rarely changed from an app — the dashboard handles this)
 
 - `POST /mi/settings`         `{smooth: bool}`
-- `POST /mi/preset`           `{preset: "riemann_clean" | "riemann_raw" | "ku_mi" | "high_gamma"}`
+- `POST /mi/preset`           `{preset: "riemann_clean" | "riemann_raw"}`
 - `POST /ssvep/window`        `{window_s: 1.0..4.0}`
 - `POST /ssvep/threshold`     `{threshold: 0.0..1.0}`
 
@@ -382,14 +355,67 @@ threshold, the dashboard's threshold slider will jump too. Treat the
 dashboard as the canonical place to tweak settings; only POST from your
 app if there's a specific reason to override.
 
-Settings persist to disk (see §11) — calibrating once is enough.
+Settings persist to disk (see §12) — calibrating once is enough.
 
 ---
 
 ## 6. Which modality to pick
 
 This is the first design decision. It depends on the app's interaction
-shape.
+shape. Read the next subsection first — the signal-class distinction
+drives most of the picker.
+
+### Two kinds of brain signals — exogenous vs endogenous
+
+EEG paradigms split into two fundamental categories. Understanding the
+difference is the fastest way to know which modality fits your app.
+
+**Exogenous signals** are the brain's *response* to an external
+stimulus. The user looks at, hears, or feels something, and their
+brain produces a measurable reaction. The signal exists only while
+the stimulus is on. SSVEP is exogenous: the user looks at a flicker,
+visual cortex synchronizes to its frequency.
+
+**Endogenous signals** are *self-generated* by the user — no external
+trigger. The brain produces them on the user's intent (or just from
+ongoing brain state). Motor imagery and cognitive metrics are both
+endogenous; the difference between them is *active* vs *passive*.
+
+- **Active endogenous**: the user deliberately produces the signal
+  (imagining left/right hand movement for MI). Requires conscious
+  effort each time.
+- **Passive endogenous**: the signal arises from background brain
+  state (engagement, alpha rhythm). The user does nothing specific;
+  the system reads what's already there.
+
+**A map of when to use which:**
+
+| Modality | Signal class | Stimulus on screen? | Calibration | User effort | Output type | Latency | Good for |
+|---|---|---|---|---|---|---|---|
+| **SSVEP** | Exogenous | Required — flickering targets | None | Low (just look) | Discrete pick (1 of N) | ~1 s | Menus, smart-home, directional control, picking from a fixed set |
+| **MI** | Endogenous active | None | ~3 min/session | High (mental imagery) | Continuous class | ~1 s | Continuous control (cursor, paddle), binary decisions, hands-free games |
+| **Cognitive metrics** | Endogenous passive | None | 30 s baseline | Zero (just exist) | Continuous floats | Real-time | Adaptive difficulty, ambient feedback, "how engaged is the user" UX |
+
+**Design heuristics:**
+
+- If the user needs to **pick from a set**, use **SSVEP**. Fastest,
+  most reliable, no calibration. Cost: you must render flickering
+  targets, which can feel intrusive for some app types.
+- If the user needs **continuous control** without a stimulus on
+  screen (e.g., a game world they're watching), use **MI**. Cost:
+  3-minute calibration per session, accuracy is 60-80% even when
+  fitted well.
+- If brain state should **modify the app** (not control it), use
+  **cognitive metrics**. The game gets harder when engagement is
+  high, music slows when the user is tired, lights dim when they're
+  drowsy. Not suitable for explicit commands.
+- **You can combine them.** E.g., MI to steer, SSVEP to pick
+  weapons; or cognitive metrics to modulate any SSVEP/MI app's UI.
+  Just be aware: every additional paradigm adds calibration burden
+  and cognitive load on the user.
+
+The per-modality detail below assumes you've picked one of these
+three buckets.
 
 ### SSVEP — "user picks one of N continuously, no calibration"
 - **Output**: continuous; user's focused frequency, or null (no clear pick).
@@ -403,153 +429,9 @@ shape.
   `examples/ssvep_snake.py`).
 - **Edge case**: prolonged staring tires the user. Don't design apps
   requiring continuous focus for >30s.
-
-#### How to render SSVEP flickering stimuli in your app
-
-SSVEP works by detecting which frequency in the user's visual cortex
-matches the flickering on screen. **The flicker frequencies your app
-renders MUST match the frequencies the backend's CCA classifier is
-configured for**, or the classifier won't see anything.
-
-**The four frequencies (this is the contract):**
-
-```
-7.5 Hz    8.57 Hz    12.0 Hz    20.0 Hz
-```
-
-These are defined in [config.py](config.py) (`SSVEPConfig.freqs`) and
-baked into the SSVEPClassifier at backend startup. They can be
-overridden by editing `config.py` and restarting the backend, but they
-are NOT mutable at runtime via the HTTP API. Treat them as constants
-for the hackathon.
-
-You don't have to use all four — render however many targets your app
-needs (1, 2, 3, or 4), pick any subset of the frequencies above. The
-CCA always evaluates all four against the EEG, but if you only render
-some, the user can only attend to those.
-
-**Timing requirement: use time-based square-wave flicker, NOT frame
-counting.** Frame-rate jitter (vsync drops, dropped frames, browser
-throttling) would distort the actual flicker frequency. Compute the
-phase from wall-clock time so the *real* frequency stays exactly at
-the target value:
-
-```
-phase = (current_time_seconds * target_freq_hz) % 1
-on    = phase < 0.5    # ON for first half of cycle, OFF for second
-```
-
-This produces a square wave that is exactly `target_freq_hz` Hz no
-matter how unstable your framerate is.
-
-**Pygame template** (works with any of the pygame examples):
-
-```python
-import time, pygame
-
-# Render one flickering square at (x, y, w, h) flickering at `freq` Hz.
-def draw_flicker(screen, x, y, w, h, freq):
-    phase = (time.monotonic() * freq) % 1
-    on = phase < 0.5
-    color = (250, 252, 255) if on else (40, 44, 58)
-    pygame.draw.rect(screen, color, (x, y, w, h), border_radius=8)
-
-# In your render loop, call draw_flicker once per target per frame:
-while running:
-    screen.fill((14, 16, 24))
-    draw_flicker(screen, 50,  50,  120, 120, 7.5)    # top-left,  UP?
-    draw_flicker(screen, 630, 50,  120, 120, 8.57)   # top-right, DOWN?
-    draw_flicker(screen, 50,  430, 120, 120, 12.0)   # bot-left,  LEFT?
-    draw_flicker(screen, 630, 430, 120, 120, 20.0)   # bot-right, RIGHT?
-    # ... your game world ...
-    pygame.display.flip()
-    clock.tick(60)
-```
-
-See [`examples/ssvep_snake.py`](examples/ssvep_snake.py) for a complete
-self-contained app using this pattern.
-
-**HTML/CSS/JS template** (for browser-based apps):
-
-```html
-<style>
-  .ssvep-target {
-    width: 120px; height: 120px;
-    background: #fafbff;
-    border-radius: 8px;
-  }
-</style>
-
-<div class="ssvep-target" id="t1" data-freq="7.5"></div>
-<div class="ssvep-target" id="t2" data-freq="8.57"></div>
-<div class="ssvep-target" id="t3" data-freq="12.0"></div>
-<div class="ssvep-target" id="t4" data-freq="20.0"></div>
-
-<script>
-  const targets = document.querySelectorAll(".ssvep-target");
-  function tick() {
-    const t = performance.now() / 1000;
-    for (const el of targets) {
-      const freq = parseFloat(el.dataset.freq);
-      const on = ((t * freq) % 1) < 0.5;
-      el.style.opacity = on ? "1" : "0";
-    }
-    requestAnimationFrame(tick);
-  }
-  requestAnimationFrame(tick);
-</script>
-```
-
-**React template** (same idea, using `requestAnimationFrame` from a
-`useEffect`):
-
-```tsx
-function SSVEPTarget({ freq }: { freq: number }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    let raf = 0;
-    const loop = () => {
-      if (ref.current) {
-        const phase = ((performance.now() / 1000) * freq) % 1;
-        ref.current.style.opacity = phase < 0.5 ? "1" : "0";
-      }
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [freq]);
-  return <div ref={ref} className="ssvep-target" />;
-}
-```
-
-The dashboard's `SSVEPPanel.tsx` uses this exact pattern — you can
-crib it directly.
-
-**What NOT to do:**
-
-- **Don't flicker by toggling on every Nth frame.** A 60 FPS game
-  rendering "on for 4 frames, off for 4 frames" only produces clean
-  7.5 Hz if your framerate is *exactly* 60. It rarely is.
-- **Don't flicker by changing other CSS than `opacity` or `background-
-  color`.** Border / size / position changes trigger layout reflows
-  and are slow.
-- **Don't render the flicker inside a video element or inside an
-  iframe.** Browser throttling on inactive frames will distort the
-  frequency.
-- **Don't pick frequencies your monitor's refresh rate can't render
-  cleanly.** At 60 Hz, frequencies that divide 60 cleanly (7.5, 12,
-  20) render perfectly; 8.57 Hz is slightly off but still works
-  because we use time-based phase. At 75 or 144 Hz, all four work.
-
-**Visual design tips for SSVEP targets:**
-
-- High contrast (white-on-black or black-on-white) gives strong SSVEP
-  responses. Subtle pastels do not.
-- Larger targets (>2° of visual angle at the user's viewing distance,
-  roughly 120-200 px on a typical monitor) work better than tiny ones.
-- Place targets in the user's *peripheral* vision once they know
-  where each one is — central fixation tires faster than peripheral.
-- Label each target with what it does ("UP", "PLAY", etc.).
+- **Rendering the stimuli**: see §7 for a complete frontend integration
+  guide (React + vanilla JS), including layout patterns and selection
+  feedback.
 
 ### MI — "user steers continuously left/right"
 - **Output**: continuous; current class label (e.g. `left`/`right`/`none`),
@@ -563,15 +445,6 @@ crib it directly.
   60-80%. Add smoothing (`POST /mi/settings {smooth: true}` — the
   dashboard does this) and design for ambiguity.
 
-### P300 — "user picks one of N discretely"
-- **Output**: discrete; one selection per round (after 5-20 flashes).
-- **Calibration**: required, ~1 minute. Persists across sessions.
-- **Latency**: 5-15 seconds per selection (depends on rounds_per_selection).
-- **Good for**: menus, spellers, multi-step pickers, "click a button with
-  your mind", anything where the user has time between actions.
-- **Constraint**: needs visible flashing targets during selection. App
-  must drive the flash schedule (or use the dashboard's P300 tab).
-
 ### Cognitive metrics — "use brain state as a modifier, not a control"
 - **Output**: every frame, dict of `engagement`, `theta_beta_frontal`,
   `cognitive_load`, `posterior_alpha`.
@@ -583,7 +456,397 @@ crib it directly.
 
 ---
 
-## 7. How to write a new app — three templates
+## 7. SSVEP frontend integration guide
+
+If you're building a web frontend (React, vanilla JS, or anything in a
+browser) where the user controls things by looking at flickering
+targets, this section walks you through the complete integration —
+from rendering the stimuli to wiring selections into actions.
+
+If you're building a pygame app instead, the same principles apply
+but the code shape is different — see
+[`examples/ssvep_snake.py`](examples/ssvep_snake.py) for a complete
+pygame template.
+
+### The three pieces
+
+A SSVEP frontend needs three things:
+
+1. **Flickering targets** rendered at one or more of the backend's
+   pre-configured frequencies.
+2. **A WebSocket subscription** that reads
+   `frame.ssvep.predicted_freq` from `ws://localhost:8000/ws`.
+3. **An action mapper** that routes each detected frequency to
+   something happening in your app.
+
+Everything else (selection feedback, layout, dwell-time confirmation)
+is UX polish on top.
+
+### Step 1 — render flickering targets
+
+**The contract: render at one or more of these four frequencies.**
+
+```
+7.5 Hz    8.57 Hz    12.0 Hz    20.0 Hz
+```
+
+These frequencies are baked into the backend's CCA classifier at
+startup (see `config.py` → `SSVEPConfig.freqs`). They are NOT mutable
+at runtime via the HTTP API — to change them you'd have to edit
+`config.py` and restart the backend. For a hackathon, treat them as
+constants.
+
+You don't need to use all four. Render 1–4 targets; the user can only
+attend to those you render. The CCA always scores all four against
+the EEG, but unrendered ones will have near-zero correlation and
+naturally drop out of the prediction.
+
+**Use time-based square-wave flicker, not frame counting.** Browsers
+drop frames; refresh rates jitter. If you toggle every Nth frame, the
+real flicker frequency drifts from the target and the CCA stops
+matching. Drive it from the wall clock instead:
+
+```
+phase = (current_time_seconds * target_freq_hz) % 1
+on    = phase < 0.5    // ON for first half of cycle, OFF for second
+```
+
+This guarantees the actual flicker frequency stays exactly at the
+target Hz, regardless of frame-rate.
+
+**React: a reusable `<SSVEPTarget>` component**
+
+```tsx
+import { useEffect, useRef } from "react";
+
+export function SSVEPTarget({
+  freq,
+  label,
+  selected = false,
+}: {
+  freq: number;
+  label?: string;
+  selected?: boolean;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let raf = 0;
+    const loop = () => {
+      if (ref.current) {
+        const phase = ((performance.now() / 1000) * freq) % 1;
+        ref.current.style.opacity = phase < 0.5 ? "1" : "0";
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [freq]);
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        width: 120,
+        height: 120,
+        background: "#fafbff",
+        borderRadius: 8,
+        border: selected ? "4px solid #6bd394" : "4px solid transparent",
+        transition: "border-color 0.1s",
+      }}
+    >
+      <div ref={ref} style={{ width: "100%", height: "100%" }} />
+      {label && (
+        <div style={{
+          position: "absolute", bottom: 6, left: 0, right: 0,
+          textAlign: "center", color: "#14161e", fontWeight: 600,
+          pointerEvents: "none",
+        }}>{label}</div>
+      )}
+    </div>
+  );
+}
+```
+
+The dashboard's `frontend/src/components/SSVEPPanel.tsx` uses this
+exact pattern — you can crib from it directly.
+
+**Vanilla HTML/JS — no React**
+
+```html
+<style>
+  .ssvep-target {
+    width: 120px; height: 120px;
+    background: #fafbff;
+    border-radius: 8px;
+  }
+</style>
+
+<div class="ssvep-target" data-freq="7.5"></div>
+<div class="ssvep-target" data-freq="8.57"></div>
+<div class="ssvep-target" data-freq="12.0"></div>
+<div class="ssvep-target" data-freq="20.0"></div>
+
+<script>
+  const targets = document.querySelectorAll(".ssvep-target");
+  function tick() {
+    const t = performance.now() / 1000;
+    for (const el of targets) {
+      const freq = parseFloat(el.dataset.freq);
+      el.style.opacity = ((t * freq) % 1) < 0.5 ? "1" : "0";
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+</script>
+```
+
+### Step 2 — subscribe to the WebSocket
+
+The backend emits a state snapshot at ~10 Hz over `/ws`. For SSVEP
+the field you care about is `frame.ssvep.predicted_freq` — a `number`
+when the CCA confidence is above the threshold, `null` otherwise.
+
+**React `useBCI` hook with auto-reconnect**
+
+```tsx
+import { useEffect, useState } from "react";
+
+export type Frame = any;  // see §4 for the full type
+
+export function useBCI(url = "ws://localhost:8000/ws") {
+  const [frame, setFrame] = useState<Frame | null>(null);
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = () => {
+      ws = new WebSocket(url);
+      ws.onopen = () => setConnected(true);
+      ws.onmessage = (e) => setFrame(JSON.parse(e.data));
+      ws.onclose = () => {
+        setConnected(false);
+        retryTimer = setTimeout(connect, 2000);
+      };
+    };
+    connect();
+
+    return () => {
+      if (retryTimer) clearTimeout(retryTimer);
+      ws?.close();
+    };
+  }, [url]);
+
+  return { frame, connected };
+}
+```
+
+The hook returns the latest WS frame and a connection-state boolean.
+The 2-second reconnect loop keeps the app self-healing across backend
+restarts.
+
+### Step 3 — wire selections into actions
+
+The "user picked a target" event is `predicted_freq` *changing*. Use
+a `useRef` to track the previous value and trigger only on edge — so
+you fire once per attention shift, not once per WS frame:
+
+```tsx
+import { useEffect, useRef } from "react";
+
+const ACTIONS: Record<number, () => void> = {
+  7.5:  () => console.log("desk lamp toggled"),
+  8.57: () => console.log("audio muted"),
+  12.0: () => console.log("music play/pause"),
+  20.0: () => console.log("inbox opened"),
+};
+
+export function useSSVEPSelection(frame: Frame | null) {
+  const lastFreqRef = useRef<number | null>(null);
+  useEffect(() => {
+    const freq = frame?.ssvep?.predicted_freq ?? null;
+    if (freq !== lastFreqRef.current) {
+      lastFreqRef.current = freq;
+      if (freq !== null) {
+        const match = Object.entries(ACTIONS).find(
+          ([k]) => Math.abs(parseFloat(k) - freq) < 0.1
+        );
+        match?.[1]();
+      }
+    }
+  }, [frame]);
+}
+```
+
+The `0.1 Hz` tolerance handles floating-point round-trip through JSON
+without false negatives.
+
+### Putting it together — full smart-home remote
+
+A complete ~70-line React app:
+
+```tsx
+import { useEffect, useRef } from "react";
+import { useBCI, Frame } from "./useBCI";
+import { SSVEPTarget } from "./SSVEPTarget";
+
+const TARGETS = [
+  { freq: 7.5,  label: "Lamp",  action: () => console.log("toggle lamp") },
+  { freq: 8.57, label: "Mute",  action: () => console.log("mute audio") },
+  { freq: 12.0, label: "Music", action: () => console.log("play/pause") },
+  { freq: 20.0, label: "Inbox", action: () => console.log("open inbox") },
+];
+
+export function SmartHomeRemote() {
+  const { frame, connected } = useBCI();
+  const lastFreqRef = useRef<number | null>(null);
+
+  // Edge-triggered action dispatch.
+  useEffect(() => {
+    const freq = frame?.ssvep?.predicted_freq ?? null;
+    if (freq !== lastFreqRef.current) {
+      lastFreqRef.current = freq;
+      if (freq !== null) {
+        TARGETS.find((t) => Math.abs(t.freq - freq) < 0.1)?.action();
+      }
+    }
+  }, [frame]);
+
+  const selectedFreq = frame?.ssvep?.predicted_freq ?? null;
+
+  return (
+    <div style={{
+      display: "grid",
+      gridTemplateColumns: "1fr 1fr",
+      gap: 24,
+      padding: 24,
+      background: "#14161e",
+      minHeight: "100vh",
+      justifyItems: "center",
+      alignItems: "center",
+    }}>
+      <h1 style={{ gridColumn: "1 / -1", color: "#d8dae5" }}>
+        Smart Home {connected ? "•" : "(disconnected)"}
+      </h1>
+      {TARGETS.map((t) => (
+        <SSVEPTarget
+          key={t.freq}
+          freq={t.freq}
+          label={t.label}
+          selected={selectedFreq != null && Math.abs(selectedFreq - t.freq) < 0.1}
+        />
+      ))}
+    </div>
+  );
+}
+```
+
+Drop this into a Vite app, run alongside `./start.sh`, look at one of
+the targets, and the matching action fires. The selected target gets
+a green border thanks to the `selected` prop on `SSVEPTarget`.
+
+### Layout patterns
+
+- **Four corners** (smart-home remote, directional control): one
+  target in each corner of the screen, center kept empty for status
+  or game world. Used by `examples/ssvep_snake.py`.
+- **2×2 grid** (button board): the smart-home remote above. Easier
+  to scan than corners; works well for >4 actions arranged in pages.
+- **Single target** (yes/no gate): one large target; user attends,
+  action fires, target disappears for N seconds. Useful for
+  confirmation prompts.
+- **Inline with content**: smaller flickering targets next to clickable
+  list items. Each item gets a different frequency; user picks by
+  looking. Works for up to 4 list items at a time.
+
+### Selection feedback — biofeedback that helps the user learn
+
+The frame also carries `frame.ssvep.corrs` (per-target CCA correlation,
+length matches `frame.ssvep.freqs`) and `frame.ssvep.max_corr`. Show
+these to give the user real-time feedback — they learn faster when
+they can see the classifier struggling vs. confidently picking their
+target.
+
+```tsx
+// Confidence bar overlaid on each target.
+function TargetWithConfidence({ freq, frame }: { freq: number; frame: Frame }) {
+  const freqs = frame?.ssvep?.freqs ?? [];
+  const corrs = frame?.ssvep?.corrs ?? [];
+  const idx = freqs.findIndex((f: number) => Math.abs(f - freq) < 0.1);
+  const corr = idx >= 0 ? corrs[idx] : 0;
+  return (
+    <div style={{ position: "relative" }}>
+      <SSVEPTarget freq={freq} />
+      <div style={{
+        position: "absolute", bottom: -10, left: 0,
+        height: 4, width: `${Math.min(100, corr * 200)}%`,
+        background: "#6bd394", borderRadius: 2,
+      }} />
+    </div>
+  );
+}
+```
+
+The CCA correlation rarely exceeds 0.5 even at peak attention, so
+the bar above scales `corr * 200%` to make differences visible.
+
+### Optional: dwell-time confirmation
+
+Default behaviour fires on any frequency change. For "click" semantics
+— require the user to *commit* to a target before triggering — gate
+the action on sustained attention:
+
+```tsx
+import { useEffect, useRef, useState } from "react";
+
+export function useSSVEPDwell(frame: Frame | null, dwellMs = 1500) {
+  const [committed, setCommitted] = useState<number | null>(null);
+  const startRef = useRef<{ freq: number; t0: number } | null>(null);
+
+  useEffect(() => {
+    const freq = frame?.ssvep?.predicted_freq ?? null;
+    if (freq == null) {
+      startRef.current = null;
+      return;
+    }
+    if (startRef.current?.freq !== freq) {
+      startRef.current = { freq, t0: performance.now() };
+    } else if (performance.now() - startRef.current.t0 >= dwellMs) {
+      if (committed !== freq) setCommitted(freq);
+    }
+  }, [frame, dwellMs, committed]);
+
+  return committed;
+}
+```
+
+`committed` only changes after the user has held focus on the same
+target for `dwellMs`. Drive the action off `committed` instead of
+`predicted_freq` and you get a reliable click-equivalent.
+
+### Browser gotchas
+
+- **Background tabs throttle `requestAnimationFrame`.** A user
+  switching to another tab will pause the flicker. There's no way
+  to defeat this from JS — make sure your app stays in the foreground.
+- **Mobile browsers throttle RAF aggressively** when the device is in
+  low-power mode. Test on the actual phone before assuming it works.
+- **Refresh rate.** At 60, 75, and 144 Hz, all four frequencies
+  render cleanly with time-based phase. Non-standard rates can
+  introduce visible jitter — record the screen at 240 FPS and inspect
+  if you're seeing weird CCA performance.
+- **CORS.** The dashboard's backend allows localhost only. If you
+  serve the frontend from a different host/port, also add it to
+  `server.py`'s `CORSMiddleware` allowlist.
+- **`opacity` and `background-color` are cheap to animate; other CSS
+  properties aren't.** Changing border / position / size triggers
+  layout reflow and slows the flicker.
+
+---
+
+## 8. How to write a new app — three templates
 
 ### Template A — terminal/console (simplest)
 
@@ -602,7 +865,7 @@ bci = BCIClient()
 def handle(label, probs):
     print(f"MI → {label}")
 
-# (similar for on_ssvep_select, on_p300_select)
+# (similar for on_ssvep_select)
 
 print("Ready. Ctrl-C to quit.")
 bci.run()
@@ -687,7 +950,7 @@ useEffect(() => {
 
 ---
 
-## 8. Working examples to fork
+## 9. Working examples to fork
 
 Two examples per modality. The *minimal* one is the smallest possible
 demonstration. The *full app* is something to actually fork.
@@ -698,8 +961,6 @@ demonstration. The *full app* is something to actually fork.
 | `examples/ssvep_snake.py` | SSVEP | pygame | full game (self-rendered flicker) |
 | `examples/mi_cursor.py` | MI | pygame | minimal |
 | `examples/mi_breakout.py` | MI | pygame | full game (paddle/ball/bricks) |
-| `examples/p300_menu.py` | P300 | terminal | minimal |
-| `examples/p300_composer.py` | P300 | tkinter | full app (drives its own flashes) |
 | `examples/web/index.html` | all | browser | observability dashboard |
 
 When the participant says "I want to build X", suggest forking the
@@ -707,7 +968,7 @@ closest match — modify in place rather than from scratch.
 
 ---
 
-## 9. Calibration workflow (what the dashboard does)
+## 10. Calibration workflow (what the dashboard does)
 
 The dashboard at `http://localhost:5173` is the calibration tool. Tell
 the participant to do these BEFORE running their app:
@@ -726,23 +987,14 @@ the participant to do these BEFORE running their app:
      smoke test, 10-20 trials/class is realistic. Then switch the active
      preset to `riemann_clean` in the "Motor Imagery" tab and enable
      smoothing.
-   - P300: "P300" tab → "Start calibration". 1 trial/target is a smoke
-     test, 2-3 trials/target is realistic.
 
 Calibration outputs persist to disk (`weights/*.pkl`, `weights/state.json`).
 After a backend restart, the most recent calibration is restored
-automatically — see §11.
+automatically — see §12.
 
 ---
 
-## 10. Gotchas
-
-### P300 race condition
-The dashboard's P300 tab and a P300 app (like `p300_composer.py`) both
-POST to `/p300/stim` during selection. If both are in "flashing" mode at
-once, they race and double the stimulus rate. **Pick one driver per
-selection round.** Either close the dashboard's P300 tab before running
-the app, or don't have the app drive selections.
+## 11. Gotchas
 
 ### MI calibration drifts across sessions
 Brains change. Electrode contact changes. Re-calibrate MI at the start
@@ -778,7 +1030,7 @@ Python on macOS. Workaround: click the pygame window after it opens.
 
 ---
 
-## 11. What persists across crashes
+## 12. What persists across crashes
 
 The backend saves user settings + calibration metadata + classifier
 weights + ASR cleaning state to disk. After a backend restart, the
@@ -787,7 +1039,6 @@ participant's calibration survives.
 | State | File | Restored on startup? |
 |---|---|---|
 | MI classifier weights | `weights/riemann_mi_clean.pkl`, `riemann_mi_raw.pkl` | Yes |
-| P300 classifier weights | `weights/p300_lda.pkl` | Yes |
 | ASR cleaning state | `weights/asr_state.pkl` | Yes |
 | User settings (MI smoothing, SSVEP threshold, etc.) | `weights/state.json` | Yes |
 | Calibration metadata (CV accuracy, baseline z-scores) | `weights/state.json` | Yes |
@@ -796,12 +1047,11 @@ participant's calibration survives.
 If something gets weird ("classifier behaving badly"), the participant
 can reset:
 - `POST /calibrate/reset` — wipes baseline + ASR.
-- `POST /p300/calibrate/reset` — wipes P300 classifier.
 - For MI, just re-run calibration; the new fit overwrites the old.
 
 ---
 
-## 12. Common participant requests + how to handle them
+## 13. Common participant requests + how to handle them
 
 ### "Add a new command/action to the SSVEP example"
 → Edit `ACTIONS` dict at the top of `examples/ssvep_remote.py` or
@@ -811,11 +1061,6 @@ can reset:
 → Adjust the smoothing EMA alpha higher (more reactive, more flickery)
 via `POST /mi/settings`. Or disable smoothing entirely.
 
-### "I want a P300 speller with the alphabet"
-→ Adapt `examples/p300_composer.py` to a 2-step selection: round 1
-picks letter group (A-G / H-N / O-T / U-Z / Space-Backspace), round 2
-picks letter within group. 4-button paradigm, 2 rounds per letter.
-
 ### "I want to use brain signals to control [external service X]"
 → The SDK callback can call any Python code, including HTTP requests
 (but spawn a thread so the WS doesn't block — see §3). Avoid hardcoded
@@ -823,9 +1068,10 @@ secrets; use environment variables.
 
 ### "Add a new classifier / brain signal type"
 → This is a backend change. Confirm with the participant — it's a 2-hour
-task, not a quick fork. Point them at how P300 was added: a `modules/foo.py`
-file, an `api/foo.py` router, a state class in `app_state.py`, and a hook
-in `pipeline.py`'s worker loop.
+task, not a quick fork. The minimum new-classifier pattern: a
+`modules/foo.py` file (model + preprocess), an `api/foo.py` router for
+control endpoints, a state class in `app_state.py`, and a hook in
+`pipeline.py`'s worker loop.
 
 ### "Make it work over the network / from another machine"
 → Update the WS URL: `BCIClient("ws://<backend-ip>:8000/ws")`. The
@@ -839,7 +1085,7 @@ classifier predictions are meaningless. Useful for app development.
 
 ---
 
-## 13. File layout reference
+## 14. File layout reference
 
 ```
 unicorn-realtime/
@@ -861,12 +1107,10 @@ unicorn-realtime/
 │   ├── mi.py
 │   ├── riemann_mi.py
 │   ├── ssvep.py
-│   ├── p300.py
 │   └── persistence.py
 ├── api/                  ← FastAPI routers [DON'T TOUCH]
 │   ├── calibration.py
 │   ├── mi.py
-│   ├── p300.py
 │   ├── ssvep.py
 │   ├── stream.py         ← /ws endpoint
 │   └── system.py
@@ -877,12 +1121,9 @@ unicorn-realtime/
 │   ├── ssvep_snake.py
 │   ├── mi_cursor.py
 │   ├── mi_breakout.py
-│   ├── p300_menu.py
-│   ├── p300_composer.py
 │   └── web/index.html
 └── weights/              ← calibration outputs
     ├── riemann_mi_*.pkl
-    ├── p300_lda.pkl
     ├── asr_state.pkl
     └── state.json
 ```
@@ -893,8 +1134,8 @@ unicorn-realtime/
 
 1. The participant's app lives in `examples/` (or wherever they want) and
    uses `from bci_client import BCIClient`.
-2. Three event callbacks cover 95% of use cases: `on_mi_class`,
-   `on_ssvep_select`, `on_p300_select`.
+2. Two event callbacks cover 95% of use cases: `on_mi_class`,
+   `on_ssvep_select`.
 3. The backend (everything in `modules/`, `api/`, `pipeline.py`,
    `server.py`, `app_state.py`) is off-limits unless the participant
    really asks.

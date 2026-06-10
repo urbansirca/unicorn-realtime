@@ -20,6 +20,13 @@ async function setSSVEPThreshold(threshold: number) {
     body: JSON.stringify({ threshold }),
   });
 }
+async function setSSVEPInput(input: "clean" | "raw") {
+  await fetch(`${API}/ssvep/input`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ input }),
+  });
+}
 
 /** 4 flickering squares pinned to the corners + CCA window + r-threshold gate. */
 export function SSVEPPanel({ frame }: { frame: Frame | null }) {
@@ -29,6 +36,7 @@ export function SSVEPPanel({ frame }: { frame: Frame | null }) {
   const maxCorr = frame?.ssvep?.max_corr ?? 0;
   const activeWindow = frame?.ssvep_window_s ?? 4;
   const threshold = frame?.ssvep_threshold ?? 0.2;
+  const inputSource = frame?.ssvep_input ?? "clean";
 
   // Optimistic local threshold so the slider feels responsive (server confirms next frame).
   const [pending, setPending] = useState<number | null>(null);
@@ -49,6 +57,26 @@ export function SSVEPPanel({ frame }: { frame: Frame | null }) {
         ))}
         <span className="ssvep-controls-hint">
           shorter = faster response · longer = more stable correlation
+        </span>
+      </div>
+      <div className="ssvep-controls">
+        <span className="ssvep-controls-label">input</span>
+        <button
+          className={`ssvep-window-btn ${inputSource === "clean" ? "active" : ""}`}
+          onClick={() => setSSVEPInput("clean")}
+          title="Run CCA on the fully-cleaned signal (HP + ZapLine + IMU regression + ASR)"
+        >
+          clean
+        </button>
+        <button
+          className={`ssvep-window-btn ${inputSource === "raw" ? "active" : ""}`}
+          onClick={() => setSSVEPInput("raw")}
+          title="Run CCA on the HP-only signal (no ZapLine / IMU / ASR) — diagnostic"
+        >
+          raw (HP only)
+        </button>
+        <span className="ssvep-controls-hint">
+          A/B test whether the cleaning pipeline helps CCA performance.
         </span>
       </div>
       <div className="ssvep-controls">
