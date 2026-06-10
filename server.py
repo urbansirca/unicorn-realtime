@@ -35,11 +35,13 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    # Any localhost port. Covers the dashboard (Vite :5173, or :5174 if 5173
+    # is busy), the notion-ocean app (CRA :3000), and any other local dev
+    # server. Dev-only — not for production.
+    allow_origin_regex=r"^http://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
 app.include_router(system.router)
 app.include_router(calibration.router)
 app.include_router(cognitive.router)

@@ -65,7 +65,7 @@ TARGETS = {
     "UP":    {"freq": 7.5,  "rect": (W // 2 - 60, 10,      120, 80)},
     "DOWN":  {"freq": 8.57, "rect": (W // 2 - 60, H - 90,  120, 80)},
     "LEFT":  {"freq": 12.0, "rect": (10,          H // 2 - 60, 80, 120)},
-    "RIGHT": {"freq": 20.0, "rect": (W - 90,      H // 2 - 60, 80, 120)},
+    "RIGHT": {"freq": 10.0, "rect": (W - 90,      H // 2 - 60, 80, 120)},
 }
 DIRECTION_VECTORS = {
     "UP":    (0, -1),

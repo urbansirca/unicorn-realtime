@@ -4,3 +4,4 @@
 frontend/node_modules/
 examples/notion-ocean-master/
 weights/
+.venv/

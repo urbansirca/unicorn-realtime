@@ -92,9 +92,12 @@ class SSVEPConfig:
     """SSVEP stimulus frequencies and CCA gating defaults.
 
     `freqs` is the set of flicker frequencies the frontend renders and the
-    classifier matches against (one canonical correlation per target). The
-    20 Hz target replaced 15 Hz because 15 was the 2nd harmonic of 7.5 and
-    they were getting confused.
+    classifier matches against (one canonical correlation per target). All
+    targets are 60/integer Hz so they render cleanly on a 60 Hz display
+    (whole frames per cycle), and none is a harmonic of another. 20 Hz
+    (60/3) was dropped — it sat outside the comfortable 7-18 Hz range and
+    detected poorly — and replaced with 10 Hz (60/6). 15 Hz (60/4) stays
+    excluded because it is the 2nd harmonic of 7.5.
 
     `default_window_s` can be shorter than the inference window for faster
     UI response (CCA only needs ~1 s for strong responses), at the cost of
@@ -104,7 +107,7 @@ class SSVEPConfig:
     a prediction. Below it the system emits 'no selection' rather than
     guessing the highest of several weak correlations.
     """
-    freqs: tuple[float, ...] = (7.5, 8.57, 12.0, 20.0)
+    freqs: tuple[float, ...] = (7.5, 8.57, 10.0, 12.0)
     default_window_s: float = 4.0
     default_threshold: float = 0.2
 

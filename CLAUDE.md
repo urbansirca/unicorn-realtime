@@ -67,26 +67,9 @@ at the repo root. The variable is `SERIAL_DEVICE`. If it's missing or
 wrong, `./start.sh --real` will crash with a connection error from
 `pyserial` and no helpful explanation.
 
-Find the device path while the headset is paired:
-
-```bash
-# macOS / Linux — look for an entry that includes "Unicorn":
-ls /dev/tty.*Unicorn* 2>/dev/null || ls /dev/tty.* | grep -i unicorn
-# Typical macOS result: /dev/tty.UN-20240601-XXXX
-```
-
-Then write it to `.env`:
-
-```bash
-echo 'SERIAL_DEVICE=/dev/tty.UN-20240601-XXXX' > .env
-```
-
 The simulator (`./start.sh` without `--real`) ignores this — it
 generates synthetic LSL data and doesn't touch a serial port. So you
 only need `.env` when running against a real device.
-
-If a participant says "the real headset isn't connecting," check the
-`.env` file FIRST. 80% of the time that's the cause.
 
 ---
 

@@ -33,8 +33,8 @@ from bci_client import BCIClient
 ACTIONS = {
     7.5:  "toggle desk lamp",
     8.57: "mute / unmute system audio",
+    10.0: "open inbox",
     12.0: "play / pause music",
-    20.0: "open inbox",
 }
 
 
